@@ -1,6 +1,7 @@
 # AxisFlow Workbench for FreeCAD
 
-version 0.2.1 (alpha)
+Version 0.3.0 (alpha). The Windows x64 binary targets official FreeCAD 26.3
+(build 20261203) with Python 3.13, Qt 6.11 and Coin 4.0.10.
 
 **AxisFlow** is a precision drawing assistant for FreeCAD, inspired by the workflow concept of **MicroStation AccuDraw**.
 
@@ -42,7 +43,7 @@ An optional Draft adapter (`axisflow_snap.py`) still exists, but only as a coope
 
 ## Status
 
-Working today: the constraint solver (ortho and radial, working-plane relative, coordinate-field locks incl. polar distance/angle, smart lock); a singleton service with signals; a Coin3D compass that orients to the working plane (contour + centre point, square in ortho / circle in radial, no Z axis, size and colours from settings); a configurable **live guide line** from the compass centre to the cursor (on/off, style and colour from settings); **live-line indexing** in the local frame (snap the line length to a remembered "indexed distance", or onto the nearest X/Y axis, shown as a candidate point / candidate axis, with the coordinate fields following the snap); a floating panel with editable numeric fields (unit suffixes are not accepted yet -- see Status), an active field chosen by the nearest axis with a highlight and Tab cycling, lock checkboxes, "just start typing" with the caret always in the active field, AccuDraw-style sign-from-direction (optional, the "Smart negative direction" setting), round-on-blur, and optional **focus advance on movement** (type X, move the mouse deliberately -- the caret is already in Y), and a **Local/World coordinate-frame** button; an optional **compass follows direction** mode (off / keep Z / full: each confirmed point re-aims the compass +X along the segment just drawn, AccuDraw's rotate-to-segment); a smooth **compass rotation animation** (slerp with ease-in/out, duration a setting, purely visual — input math never waits); a reconfigurable key map persisted to FreeCAD's parameter tree; an input state machine (Idle/Tracking/Finished, continue mode, finish-line vs cancel-command, Enter commits a point); the public **`getPoint(callback, movecallback, last, continuous, finishcallback)`** callback API; a demo Line command that draws multiple lines with a live preview and picks up the active working plane; **object snapping** that reuses FreeCAD's own snaps (endpoint, midpoint, centre, intersection, perpendicular, near, extension, parallel, angle, ortho, grid and the rest), with Draft's snap palette on the AxisFlow toolbar and an unconditional **axis hold** (while the cursor rides a compass axis, a snap contributes its along-axis coordinate instead of pulling the point off the axis); a live **settings dialog** (sections Compass / Live Line / Behaviour / Hotkeys) that applies every option on the fly, including rebinding keys by pressing them; editable default keys in **`hotkeys.ini`**; **interface translation** following FreeCAD's UI language (eight languages bundled); palette commands with icons and a workbench icon; automated tests (C++ unit tests plus a Python API suite); and the optional Draft adapter.
+Working today: the constraint solver (ortho and radial, working-plane relative, coordinate-field locks incl. polar distance/angle, smart lock); a singleton service with signals; a Coin3D compass that orients to the working plane (contour + centre point, square in ortho / circle in radial, no Z axis, size and colours from settings); a configurable **live guide line** from the compass centre to the cursor (on/off, style and colour from settings); **live-line indexing** in the local frame (snap the line length to a remembered "indexed distance", or onto the nearest X/Y axis, shown as a candidate point / candidate axis, with the coordinate fields following the snap); a floating panel with editable numeric fields (unit suffixes are not accepted yet -- see Status), an active field chosen by the nearest axis with a highlight and Tab cycling, lock checkboxes, "just start typing" with the caret always in the active field, AccuDraw-style sign-from-direction (optional, the "Smart negative direction" setting), round-on-blur, and optional **focus advance on movement** (type X, move the mouse deliberately -- the caret is already in Y), and a **Local/World coordinate-frame** button; an optional **compass follows direction** mode (off / keep Z / full: each confirmed point re-aims the compass +X along the segment just drawn, AccuDraw's rotate-to-segment); a smooth **compass rotation animation** (slerp with ease-in/out, duration a setting, purely visual — input math never waits); a reconfigurable key map persisted to FreeCAD's parameter tree; an input state machine (Idle/Tracking/Finished, continue mode, finish-line vs cancel-command, `P` commits a point); the public **`getPoint(callback, movecallback, last, continuous, finishcallback)`** callback API; a demo Line command that draws multiple lines with a live preview and picks up the active working plane; **object snapping** that reuses FreeCAD's own snaps (endpoint, midpoint, centre, intersection, perpendicular, near, extension, parallel, angle, ortho, grid and the rest), with Draft's snap palette on the AxisFlow toolbar and an unconditional **axis hold** (while the cursor rides a compass axis, a snap contributes its along-axis coordinate instead of pulling the point off the axis); a live **settings dialog** (sections Compass / Live Line / Behaviour / Hotkeys) that applies every option on the fly, including rebinding keys by pressing them; editable default keys in **`hotkeys.ini`**; **interface translation** following FreeCAD's UI language (eight languages bundled); palette commands with icons and a workbench icon; automated tests (C++ unit tests plus a Python API suite); and the optional Draft adapter.
 
 Not there yet (**not yet implemented**): typed **absolute/relative** entry beyond the per-axis world conversion; a dockable coordinate panel; Sketcher support; a published **Linux/macOS build** (only Windows is built today — the cross-platform build is in progress).
 
@@ -83,14 +84,12 @@ window and does not take focus.
 When a theme restyle touches a coordinate field, the code keeps the selected
 range and which end holds the caret. A selection made from right to left is
 restored with a negative length in `QLineEdit::setSelection`, and only if the
-style change actually moved the range or the caret. That path has not been
-run in FreeCAD.
+style change actually moved the range or the caret. Live theme switching and
+selection preservation still need a dedicated visual check.
 
 A third-party stylesheet that paints controls without putting those colours
 into Qt palette roles can leave the panel on the ordinary window colour.
-AxisFlow does not parse stylesheet files. This source change is not visible
-until a binary built against the same FreeCAD is installed. That build has not
-been run, and the panel contrast issue is not confirmed fixed.
+The panel reads colours from the active Qt palette.
 
 ## Object snapping
 
@@ -207,11 +206,11 @@ AF.loadHotkeysFromSettings()      # re-apply defaults + stored overrides
 AF.resetSettings()                # restore ALL defaults (options + hotkeys)
 ```
 
-Action names accepted by `setHotkey` (case-insensitive-friendly lowercase): `toggleactive`, `togglemode`, `smartlock`, `lockx`, `locky`, `lockz`, `lockd`, `clearlocks`, `cancelentry`, `cancelcommand`, `finishline`, `confirmpoint`, `none`.
+Action names accepted by `setHotkey` are the same ones `getSettings()['hotkeys']` uses, matched case-insensitively: `toggleactive`, `togglemode`, `smartlock`, `lockx`, `locky`, `lockz`, `lockd`, `setorigin`, `rotatetop`, `rotatefront`, `rotateside`, `rotatebyview`, `rotatecycle`, `rotateaboutx`, `rotateabouty`, `rotateaboutz`, `togglesegmentmode`, `clearlocks`, `cancelentry`, `cancelcommand`, `finishline`, `confirmpoint`, and `none` to unbind. Any other name raises `ValueError` and leaves the key map untouched — a typo never silently unbinds a key.
 
-An action may hold several keys (e.g. `ConfirmPoint` is bound to both `Return` and the numpad `Enter`); `getSettings()['hotkeys']` lists each action's full key list.
+An action may hold several keys (e.g. `SmartLock` is bound to both `Return` and the numpad `Enter`); `getSettings()['hotkeys']` lists each action's full key list.
 
-The optional Draft adapter deliberately unbinds `X`/`Y`/`Z`/`Enter`/`Escape` for the duration of its session (with `persist=False`, so your stored layout is untouched) because those belong to Draft while its command runs.
+The optional Draft adapter deliberately unbinds every AxisFlow default key that a Draft command uses for itself, for the duration of its session and with `persist=False`, so your stored layout is untouched. Draft's in-command shortcuts come from its *In-Command Shortcuts* preferences (`inCommandShortcut*`), and they are `R` relative, `G` global, `L` length, `F` make-face, `E` select-edge, `B` sub-element mode, `C` copy, `/` undo, `W` wipe, `O` close, `A` exit, `N` continue, `` ` `` cycle-snap, `Q` add-hold, `U` set working plane, `S` snap, `P` increase radius, `M` decrease radius, `D` recenter and `X`/`Y`/`Z` restrict. The adapter therefore unbinds `X`/`Y`/`Z`/`D`/`P`/`O`/`F`/`S`/`E`/`M`, the backtick, `Return`/`Enter` and `Escape`, and drops the `RotateAboutX/Y/Z` chords — as chords, because unbinding a single key would leave `R` waiting as a chord prefix and swallow the next press. `T` and `V` collide with nothing Draft uses in a command and are unbound anyway, as they always were: a bound action still fires from the global filter, and silently re-orienting the compass inside someone else's command is worse than a dead key. `Space` is not in Draft's list either and stays bound. `uninstall()` reloads the stored layout, chords included.
 
 
 ### Two-key chords
@@ -305,13 +304,13 @@ Each section has its own **Restore defaults** button, which writes back the fact
 
 The workbench menu / toolbar exposes:
 
-* **Activate AxisFlow** (`AxisFlow_Activate`) — toggle the standalone compass tool on the active 3-D view.
+* **Activate AxisFlow** (`AxisFlow_Activate`) — toggle the standalone compass tool on the active 3-D view. Turning AxisFlow *off* with the panel's power button, its close button or the `ToggleActive` key leaves the session standing but hands the mouse back to FreeCAD: clicks select objects instead of placing points, the compass stops following the cursor and nothing is marked as handled. Turning it on again resumes the same session.
 * **Draw line** (`AxisFlow_DrawLine`) — draw a polyline through AxisFlow's `getPoint()` API (Escape starts a new line, backtick ends the command). The geometry lives in the demo consumer, `axisflow_demo.py`. Press **M** to make the next segment an arc: click its endpoint, then a point along the arc. Arcs are not forced to be tangent, so segments may meet at any angle, and they are not restricted to a plane. The line can be snapped to itself while you draw it: its confirmed part is published as a temporary object, so endpoints, midpoints and perpendiculars of the segments you have already placed are ordinary snap targets.
-* **Move** (`AxisFlow_Move`) — move the selected objects: pick a base point, then a target. Because the compass anchors on the base point, the second point is usually *typed* as a displacement (`X`, `150`, Enter). With nothing selected, the first click picks the object under the cursor **and** serves as the base point.
+* **Move** (`AxisFlow_Move`) — move the selected objects: pick a base point, then a target. Because the compass anchors on the base point, the second point is usually *typed* as a displacement (`X`, `150`, then `P` or a click to place it). With nothing selected, the first click picks the object under the cursor **and** serves as the base point.
 * **Copy** (`AxisFlow_Copy`) — the same, leaving the originals in place.
 
   With nothing selected, all three transform commands open in **pick mode**: the compass steps aside — there is nothing to aim yet — and the cursor becomes an arrow with a target tail. Click an object and the compass returns; from there it is ordinary AxisFlow input. For Move and Copy that click is still the base point too. The coordinate panel stays up throughout, and a compass pinned on screen with `AlwaysShowCompass` stays visible during the pick.
-* **Extrude** (`AxisFlow_Extrude`) — sweep a planar wire into a surface. Pick the wire and the compass stands up along its normal, so the compass **X axis is the sweep**: the height is typed (`X`, `150`, Enter) rather than hunted for with the mouse. The surface grows live while you drag. Letting the cursor wander off the axis gives an *oblique* extrusion, which is allowed on purpose — press `X` or SmartLock when you want it square. Pick the wire anywhere along its length and the compass anchors there, not at whichever end is vertex zero. Escape cancels. The result is a parametric `Part::Extrusion` with `Solid = False`, so the height stays editable in the property view afterwards. Geometry lives in `axisflow_extrude.py`.
+* **Extrude** (`AxisFlow_Extrude`) — sweep a planar wire into a surface. Pick the wire and the compass stands up along its normal, so the compass **X axis is the sweep**: the height is typed (`X`, `150`, then `P` or a click) rather than hunted for with the mouse. The surface grows live while you drag. Letting the cursor wander off the axis gives an *oblique* extrusion, which is allowed on purpose — press `X` or SmartLock when you want it square. Pick the wire anywhere along its length and the compass anchors there, not at whichever end is vertex zero. Escape cancels. The compass orientation is put back the way it was when the command ends, so it does not carry the wire's frame into the next command. The result is a parametric `Part::Extrusion` with `Solid = False`, so the height stays editable in the property view afterwards. Geometry lives in `axisflow_extrude.py`.
 * **Settings** (`AxisFlow_Settings`) — open the live settings dialog described above.
 
 `AxisFlow_ToggleLiveLine` (show / hide the live guide line) is still registered but no longer sits on the palette — the live line is a checkbox in the settings dialog. Add it to a custom toolbar, or call it from a macro, if you want it back as a button.
@@ -324,13 +323,20 @@ that matches your FreeCAD.
 
 ### Windows
 
-1. Download `AxisFlow-<version>-win64-FC1.1.zip` from the project's **Releases** page
-   (or run the `setup.exe` installer, which places the files and registers an
-   uninstaller — see `man/RELEASE.md`).
-2. Unzip it so the `AxisFlow` folder lands in your FreeCAD `Mod` directory — on
-   Windows `%APPDATA%\FreeCAD\Mod\`, giving `...\FreeCAD\Mod\AxisFlow\InitGui.py`.
-   (The exact path is printed by `App.getUserAppDataDir()` in FreeCAD's Python console.)
-3. Fully restart FreeCAD and pick **AxisFlow** from the workbench selector.
+1. Download `AxisFlow-0.3.0-win64-FC26.3-setup.exe` or
+   `AxisFlow-0.3.0-win64-FC26.3.zip` and the SHA-256 file from the
+   [AxisFlow 0.3.0 release](https://github.com/LeonidWiebe/AxisFlow/releases/tag/v0.3.0).
+   Use `Get-FileHash -Algorithm SHA256` with the downloaded file's path in
+   PowerShell and compare the result with its entry in the SHA-256 file.
+2. The installer defaults to `%APPDATA%\FreeCAD\v26-3\Mod\AxisFlow`. For
+   the ZIP, create `%APPDATA%\FreeCAD\v26-3\Mod` if needed and extract the
+   `AxisFlow` folder into it. If you have configured a dedicated custom
+   FreeCAD 26.3 profile, use its `Mod\AxisFlow` directory. You can check the
+   active data path with `App.getUserAppDataDir()` in FreeCAD's Python console.
+3. Restart FreeCAD 26.3 and select **AxisFlow**.
+
+Keep AxisFlow 0.2.1 in its FreeCAD 1.1 profile. FreeCAD 26.3 selects its
+versioned data directory at startup once the directory exists.
 
 ### Linux (one command) — *not yet implemented*
 
@@ -370,25 +376,17 @@ add or improve a translation, see `man/TRANSLATING.md`; it uses Qt Linguist
 
 ## Build (Windows)
 
-Reference environment: Windows, MSVC (Visual Studio 17 2022, x64), FreeCAD 1.1.1 with Qt 6 and Coin 4 from a **pixi** environment. See `man/BUILD_WINDOWS.md` for setup and `man/HANDOFF.md` for the CMake pinning and the build pitfalls already solved.
-
-```bat
-cd C:\projects\AxisFlow
-rmdir /s /q build
-cmake -B build -G "Visual Studio 17 2022" -A x64
-cmake --build build --config RelWithDebInfo
-cmake --install build
-REM the .py glue and Resources are installed too; the Mod path is queried from FreeCAD
-```
-
-The module installs into FreeCAD's own user Mod directory (`%APPDATA%\FreeCAD\Mod\AxisFlow\`, queried from FreeCAD rather than hard-coded) and builds as `AxisFlow.pyd`. Adding or renaming sources requires a clean reconfigure — delete `build` first. Pure-Python files (`axisflow_demo.py`, `axisflow_snap.py`, `axisflow_snapping.py`, `axisflow_settings.py`) and the data files (`hotkeys.ini`, `translations/*.qm`) can be dropped into the Mod directory without rebuilding.
+Build with Visual Studio 2022 against the FreeCAD 26.3 Windows x64 SDK and
+test the binary with the official FreeCAD application. The build guide covers
+the required import libraries, Pixi environment and isolated test profile.
+[Windows build guide](man/BUILD_WINDOWS.md) · [Packaging guide](man/RELEASE.md)
 
 ## Testing
 
-Automated tests come in two tiers (details in `man/TESTING.md`):
-
-* **Tier 1 — C++ unit tests** (solver + hotkeys + entry policy): pure logic, no GUI. Build with `-DAXISFLOW_BUILD_TESTS=ON` and run `ctest`, or just run `run_tests.bat`.
-* **Tier 2 — Python API tests** (`TestAxisFlow.py`): run inside a GUI FreeCAD with `import Test, TestAxisFlow; Test.runTestsFromModule(TestAxisFlow)`.
+Build the **Tier 1 C++ tests** with `-DAXISFLOW_BUILD_TESTS=ON` in a separate
+build directory and run `ctest`. Run the **Tier 2 Python API tests** in a
+FreeCAD GUI with an open document and an active 3D view. The test guide also
+covers the offline Python harnesses and interactive checks. [Testing guide](man/TESTING.md)
 
 ## Python API
 
@@ -502,7 +500,7 @@ axisflow_snap.install()      # compass over a running Draft/BIM command
 axisflow_snap.uninstall()
 ```
 
-The adapter constrains nothing and binds no keys. It mirrors Draft's own restriction in the panel checkboxes (`setDisplayLock`; Draft's "move along X" shows as frozen Y and Z), extends Draft's typed-value hold while you type, and unbinds AxisFlow's X/Y/Z/Enter/Escape for the duration of the session so Draft's native shortcuts keep working.
+The adapter constrains nothing and binds no keys of its own. It mirrors Draft's own restriction in the panel checkboxes (`setDisplayLock`; Draft's "move along X" shows as frozen Y and Z), extends Draft's typed-value hold while you type, and for the duration of the session unbinds every AxisFlow default key that a Draft command claims for itself — the letters Draft lists as in-command shortcuts, the backtick, `Return`/`Enter`, `Escape`, and the `R`-prefixed rotate chords (unbound as chords, so `R` stops waiting for a second key). Your stored layout is untouched (`persist=False`) and `uninstall()` reloads it, chords included.
 
 ## Architecture
 

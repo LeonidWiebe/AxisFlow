@@ -28,6 +28,7 @@ IndexingInput mk(double lx, double ly, double lz)
     in.useAxis = false;
     in.localFrame = true;
     in.fixedU = in.fixedV = in.fixedN = false;
+    in.fixedDist = false;
     in.blockAxisIndexing = false;
     in.entryActive = false;
     in.snapActive = false;
@@ -221,6 +222,69 @@ TEST(Indexing, EntryDoesNotSuppressAxisCandidate)
     IndexingInput in = mk(100, 3, 0);
     in.useAxis = true; in.entryActive = true;       // entry gates distance only
     EXPECT_TRUE(computeIndexing(in).axisActive);
+}
+
+// ---- a fixed coordinate must survive the distance snap --------------------
+// Scaling to the indexed length moves BOTH in-plane components. Where one of
+// them is frozen at a non-zero value (a lock, or a typed value), the scaling
+// would silently move the point off the line the user pinned it to.
+
+TEST(Indexing, AFrozenXIsNotMovedByDistanceIndexing)
+{
+    IndexingInput in = mk(50, 0.5, 0);   // X locked at 50, free Y, L ~ 50.002
+    in.useDistance = true; in.indexedDistance = 55.0;   // 5 px away: would snap
+    in.fixedU = true;
+    const IndexingResult r = computeIndexing(in);
+    EXPECT_FALSE(r.distanceActive);
+    EXPECT_DOUBLE_EQ(r.lx, 50.0);        // the frozen coordinate holds
+    EXPECT_DOUBLE_EQ(r.ly, 0.5);
+}
+
+TEST(Indexing, AFrozenYIsNotMovedByDistanceIndexing)
+{
+    IndexingInput in = mk(0.5, 50, 0);
+    in.useDistance = true; in.indexedDistance = 55.0;
+    in.fixedV = true;
+    const IndexingResult r = computeIndexing(in);
+    EXPECT_FALSE(r.distanceActive);
+    EXPECT_DOUBLE_EQ(r.lx, 0.5);
+    EXPECT_DOUBLE_EQ(r.ly, 50.0);
+}
+
+TEST(Indexing, AFrozenComponentAtZeroStillAllowsTheLengthSnap)
+{
+    // SmartLock along X freezes Y at 0. Scaling keeps a zero zero, so the
+    // length may still index -- that is how a length gets snapped on an axis.
+    IndexingInput in = mk(50, 0, 0);
+    in.useDistance = true; in.indexedDistance = 55.0;
+    in.fixedV = true;
+    const IndexingResult r = computeIndexing(in);
+    EXPECT_TRUE(r.distanceActive);
+    EXPECT_NEAR(r.lx, 55.0, 1e-9);
+    EXPECT_DOUBLE_EQ(r.ly, 0.0);
+}
+
+TEST(Indexing, AFrozenDistanceBlocksDistanceIndexing)
+{
+    // Radial mode: the indexed length IS the distance field.
+    IndexingInput in = mk(50, 0, 0);
+    in.useDistance = true; in.indexedDistance = 55.0;
+    in.fixedDist = true;
+    const IndexingResult r = computeIndexing(in);
+    EXPECT_FALSE(r.distanceActive);
+    EXPECT_DOUBLE_EQ(r.lx, 50.0);
+}
+
+TEST(Indexing, AFrozenAngleDoesNotBlockDistanceIndexing)
+{
+    // Scaling keeps the direction, and the direction is the angle.
+    IndexingInput in = mk(30, 40, 0);    // L = 50, angle 53 deg
+    in.useDistance = true; in.indexedDistance = 55.0;
+    const IndexingResult r = computeIndexing(in);
+    EXPECT_TRUE(r.distanceActive);
+    EXPECT_NEAR(std::sqrt(r.lx*r.lx + r.ly*r.ly), 55.0, 1e-9);
+    EXPECT_NEAR(std::atan2(r.ly, r.lx) * 180.0 / 3.14159265358979323846,
+                53.13010235, 1e-6);
 }
 
 // ---- composition ----------------------------------------------------------

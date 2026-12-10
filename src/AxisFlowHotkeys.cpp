@@ -21,6 +21,9 @@ void Hotkeys::setDefaults()
     // AccuDraw-flavoured layout is the default. The optional Draft adapter
     // unbinds what Draft needs (X/Y/Z are Draft's RestrictX/Y/Z, Enter/Escape
     // are its commit/abort) by calling setHotkey(code, 'none') at install time.
+    // Note the difference the adapter is protecting: here Return IS SmartLock
+    // and the point key is P, which is also why P has to go while Draft runs
+    // (Draft uses it for Increase radius).
     // Mirrors hotkeys.ini (that file is layer 2 on top of this fallback).
     auto single = [this](int k, AxisAction a) { _map[KeyChord{k, 0}] = a; };
 

@@ -13,7 +13,8 @@ THE SHAPE OF A TRANSFORM TOOL
     commit a command string. AxisFlow fits that mould with one difference that
     is the whole point of using it: once the base point is placed the compass
     anchors THERE, so the second point is entered as a displacement -- press X,
-    type 150, Enter -- instead of being hunted for with the mouse.
+    type 150, then P or a click to place it -- instead of being hunted for with
+    the mouse. (Enter is SmartLock, not the point key.)
 
     Subclasses declare how many points they need and how to turn them into
     commands. Move and Copy need two and differ by one flag; Rotate will need
@@ -246,19 +247,35 @@ class TransformTool(object):
             App.Console.PrintMessage(
                 translate("AxisFlow", "Click an object to transform "
                                       "(that click is also the base point)") + "\n")
-        else:
-            # Hook first: a subclass may need to inspect the objects before the
-            # preview is built (Extrude aims the compass from them).
-            if not self.on_objects_ready():
-                return False
-            self._make_ghost()
-            App.Console.PrintMessage(
-                translate("AxisFlow", self.prompts[0]) + "\n")
+            return self._start_session()
 
-        AF.getPoint(callback=self._on_point,
-                    movecallback=self._on_move,
-                    finishcallback=self._on_finish,
-                    continuous=True)
+        # The session comes FIRST, the objects are inspected second: a subclass
+        # that aims the compass from them (Extrude) needs a live session for
+        # setBasePoint(), and opening it after the fact made every preselected
+        # run of that tool refuse its own selection. A subclass that says no is
+        # closed down exactly like a refusal after a picking click.
+        if not self._start_session():
+            return False
+        if not self.on_objects_ready():
+            self._end()
+            return False
+        self._make_ghost()
+        App.Console.PrintMessage(
+            translate("AxisFlow", self.prompts[0]) + "\n")
+        return True
+
+    def _start_session(self):
+        """Open the compass session; False (and everything undone) if there is
+        no 3-D view to open it on."""
+        try:
+            AF.getPoint(callback=self._on_point,
+                        movecallback=self._on_move,
+                        finishcallback=self._on_finish,
+                        continuous=True)
+        except Exception as exc:
+            App.Console.PrintError("axisflow_transform: {0}\n".format(exc))
+            self._end()
+            return False
         return True
 
     @staticmethod

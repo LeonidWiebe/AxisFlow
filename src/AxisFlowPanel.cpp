@@ -37,8 +37,6 @@
 
 namespace AxisFlowGui {
 
-static constexpr double NaN = std::numeric_limits<double>::quiet_NaN();
-
 // Format a coordinate value. A value that rounds to zero at this precision is
 // pinned to +0 so the read-out shows a clean "0.000" instead of flickering
 // between "0.000" and "-0.000" as a tiny offset crosses zero.
@@ -575,8 +573,8 @@ void AxisFlowPanel::maybeAdvanceFocus()
 {
     if (!_advanceArmed)
         return;
-    // The entry may have ended some other way (Enter, Tab, blur, Escape) --
-    // then there is nothing to hand over; drop the stale trigger.
+    // The entry may have ended some other way (Tab, blur, Escape, a placed
+    // point) -- then there is nothing to hand over; drop the stale trigger.
     if (_entryField != 0 && _entryField != 1) {
         _advanceArmed = false;
         return;
@@ -1022,9 +1020,12 @@ void AxisFlowPanel::cancelInput()
         return;
     }
 
-    // Layer 1b: a value was committed but nothing is mid-typing -> drop values.
-    if (s.hasKeyValue(0) || s.hasKeyValue(1) || s.hasKeyValue(2)) {
-        s.clearKeyValues();
+    // Layer 1b: a value was committed but nothing is mid-typing -> drop the
+    // TYPED values only. A lock is a different layer: it must survive this
+    // press, or layer 2 could never be reached (and a user who typed a number
+    // next to a locked axis would lose the lock without asking).
+    if (s.hasTypedValues()) {
+        s.clearTypedValues();
         focusActiveField();
         return;
     }
@@ -1133,8 +1134,9 @@ bool AxisFlowPanel::eventFilter(QObject* obj, QEvent* ev)
             return true;
         case KeyRoute::Action:
             // Bound keys act even mid-entry: after typing "1500" the X key must
-            // still lock X, and Enter still commits the point instead of being
-            // eaten by the line edit.
+            // still lock X, and P must still place the point instead of being
+            // eaten by the line edit. (Enter is SmartLock, so it toggles the
+            // axis constraint rather than committing.)
             s.performAction(ctx.bound);
             return true;
         case KeyRoute::Swallow:
@@ -1267,8 +1269,11 @@ void AxisFlowPanel::onCursorMoved(Base::Vector3d /*solved*/)
             setValuesDist(dist, angle, ix.lz);
         } else {
             // Polar is inherently a relative distance/angle; the frame toggle
-            // only affects the rectangular read-out.
-            setValuesDist(s.distance(), s.angleDeg(), s.localOffset().z);
+            // only affects the rectangular read-out. The distance is the
+            // IN-PLANE length, the same one a LockD freezes and the solver
+            // builds the point from: a snapped point off the compass plane
+            // would otherwise report a length the lock does not hold.
+            setValuesDist(s.planeDistance(), s.angleDeg(), s.localOffset().z);
         }
     } else {
         const Base::Vector3d l = snapped
@@ -1288,12 +1293,5 @@ void AxisFlowPanel::onCursorMoved(Base::Vector3d /*solved*/)
 }
 
 // ---------------------------------------------------------------------------
-
-double AxisFlowPanel::parseField(QLineEdit* edit) const
-{
-    bool ok;
-    double v = edit->text().toDouble(&ok);
-    return ok ? v : NaN;
-}
 
 } // namespace AxisFlowGui

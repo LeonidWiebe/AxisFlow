@@ -6,10 +6,10 @@
 ;
 ;  Qt/Coin/Python DLLs are NOT installed -- they belong to the user's FreeCAD.
 ;  A compiled .pyd only loads in a FreeCAD whose Python/Qt/Coin ABI matches the
-;  one it was built against (target here: FreeCAD 1.1, Windows 64-bit).
+;  one it was built against (official FreeCAD 26.3, Windows x64, Python 3.13).
 ;
-;  Build it via build_installer.bat, which stages dist\AxisFlow first and then
-;  runs makensis WITH /NOCD from the repo root. The switch is load-bearing:
+;  Run stage_dist.bat, then build_installer.bat. The latter runs
+;  makensis with /NOCD from the repo root:
 ;  makensis otherwise chdirs to the directory holding this .nsi, and every
 ;  relative path below -- "LICENSE", ${SRCDIR}, OutFile -- would resolve against
 ;  installer\ instead of the repo root. Running makensis on this file by hand
@@ -20,28 +20,34 @@ Unicode true
 
 ; ---- identity (APPVERSION can be overridden: makensis /DAPPVERSION=x.y.z) ----
 !ifndef APPVERSION
-  !define APPVERSION "0.2.1"
+  !define APPVERSION "0.3.0"
 !endif
 !define APPNAME    "AxisFlow"
-!define FCTARGET   "FC1.1"
+!define FCTARGET   "FC26.3"
+!define PROFILE    "v26-3"
 !define PUBLISHER  "Leonid Wiebe"
 !define APPURL     "https://github.com/LeonidWiebe/AxisFlow"
 
 !ifndef SRCDIR
-  !define SRCDIR "dist\AxisFlow"          ; staged runtime files
+  !define SRCDIR "dist\AxisFlow-${APPVERSION}-win64-${FCTARGET}-stage\AxisFlow"
+!endif
+!ifndef UNINSTALL_LIST
+  !define UNINSTALL_LIST "dist\AxisFlow-${APPVERSION}-win64-${FCTARGET}-stage\uninstall.nsh"
 !endif
 !ifndef OUTFILE
   !define OUTFILE "AxisFlow-${APPVERSION}-win64-${FCTARGET}-setup.exe"
 !endif
 
-!define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}"
+; Separate keys let either installer and uninstaller operate independently.
+!define INSTALLKEY "Software\${APPNAME}-${FCTARGET}"
+!define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APPNAME}-${FCTARGET}"
 
 Name "${APPNAME} ${APPVERSION}"
 OutFile "${OUTFILE}"
 RequestExecutionLevel user               ; installs into %APPDATA% -- no elevation
 SetCompressor /SOLID lzma
-InstallDir "$APPDATA\FreeCAD\Mod\${APPNAME}"   ; refined in .onInit
-InstallDirRegKey HKCU "Software\${APPNAME}" "InstallDir"
+InstallDir "$APPDATA\FreeCAD\${PROFILE}\Mod\${APPNAME}"
+InstallDirRegKey HKCU "${INSTALLKEY}" "InstallDir"
 
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
@@ -88,12 +94,12 @@ VIAddVersionKey  "FileDescription" "${APPNAME} FreeCAD workbench installer"
 
 ; ---- MUI pages ----
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TITLE "${APPNAME} ${APPVERSION} for FreeCAD ${FCTARGET}"
-!define MUI_WELCOMEPAGE_TEXT "This installs the ${APPNAME} workbench into your FreeCAD Mod folder.$\r$\n$\r$\nBefore continuing:$\r$\n  - CLOSE FreeCAD (its files are locked while it runs).$\r$\n  - Make sure this build matches your FreeCAD's ABI (target: FreeCAD ${FCTARGET}, Windows 64-bit).$\r$\n$\r$\nQt, Coin and Python are provided by FreeCAD and are not installed."
+!define MUI_WELCOMEPAGE_TITLE "${APPNAME} ${APPVERSION} for FreeCAD 26.3"
+!define MUI_WELCOMEPAGE_TEXT "This installs the ${APPNAME} workbench for official FreeCAD 26.3 (Windows x64, Python 3.13).$\r$\n$\r$\nClose FreeCAD before continuing. Qt, Coin and Python are provided by FreeCAD."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "LICENSE"
 
-!define MUI_DIRECTORYPAGE_TEXT_TOP "AxisFlow will be installed into the folder below -- your FreeCAD Mod directory, in an 'AxisFlow' subfolder. If your FreeCAD uses a different data directory, adjust it here. Tip: in FreeCAD's Python console, App.getUserAppDataDir() prints the base path (then append \Mod\AxisFlow)."
+!define MUI_DIRECTORYPAGE_TEXT_TOP "Install AxisFlow into the FreeCAD 26.3 profile below. For a custom profile, check App.getUserAppDataDir() in your FreeCAD 26.3 Python console and append \Mod\AxisFlow."
 ; Checked on LEAVING the directory page: the earliest moment $INSTDIR is final,
 ; and still before the install page, so a locked module costs the user a Retry
 ; rather than a half-written folder.
@@ -140,17 +146,83 @@ VIAddVersionKey  "FileDescription" "${APPNAME} FreeCAD workbench installer"
   Pop $1
 !macroend
 
+; Resolve a fresh destination before its directories have been created.
+Function NormalizePath
+  Exch $0
+  Push $1
+  System::Call 'kernel32::GetFullPathNameW(w r0, i ${NSIS_MAX_STRLEN}, w .r0, p 0) i .r1'
+  ${If} $1 = 0
+  ${OrIf} $1 >= ${NSIS_MAX_STRLEN}
+    StrCpy $0 ""
+  ${EndIf}
+  Pop $1
+  Exch $0
+FunctionEnd
+
 ; Called from two places with two different meanings for Abort, both of them the
 ; one we want: on a page-leave callback it means "stay on this page", inside a
 ; section it means "stop the install". Nothing to special-case.
 Function EnsureWritable
+  ; Keep the 26.3 binary out of shared and older standard FreeCAD profiles.
+  Push "$INSTDIR"
+  Call NormalizePath
+  Pop $R0
+  Push "$APPDATA\FreeCAD"
+  Call NormalizePath
+  Pop $R1
+  ReadEnvStr $R7 "APPDATA"
+  ${If} $R7 != ""
+    Push "$R7\FreeCAD"
+    Call NormalizePath
+    Pop $R7
+  ${Else}
+    StrCpy $R7 "$R1"
+  ${EndIf}
+  ${GetParent} "$R0" $R2
+  ${GetParent} "$R2" $R3
+  ${GetParent} "$R3" $R4
+  ${GetFileName} "$R0" $R5
+  ${GetFileName} "$R2" $R6
+  ${If} $R5 != "${APPNAME}"
+  ${OrIf} $R6 != "Mod"
+    Goto invalid_profile
+  ${EndIf}
+  ${If} $R3 == $R1
+  ${OrIf} $R4 == $R1
+    ${If} $R3 != "$R1\${PROFILE}"
+      Goto invalid_profile
+    ${EndIf}
+  ${EndIf}
+  ${If} $R3 == $R7
+  ${OrIf} $R4 == $R7
+    ${If} $R3 != "$R7\${PROFILE}"
+      Goto invalid_profile
+    ${EndIf}
+  ${EndIf}
+
   retry:
   !insertmacro ModuleLockedInto "$INSTDIR"
   ${If} $0 == "1"
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
       "$INSTDIR\AxisFlow.pyd cannot be written to.$\r$\n$\r$\nAlmost always this means FreeCAD is running with AxisFlow loaded -- Windows locks the module while it is in use. Close FreeCAD and press Retry.$\r$\n$\r$\n(If FreeCAD is already closed, check that the folder is not read-only.)" \
-      IDRETRY retry
+      /SD IDCANCEL IDRETRY retry
+    SetErrorLevel 1
     Abort
+  ${EndIf}
+  Return
+  invalid_profile:
+  MessageBox MB_OK|MB_ICONEXCLAMATION "Choose the FreeCAD 26.3 profile's Mod\AxisFlow directory." /SD IDOK
+  SetErrorLevel 1
+  Abort
+FunctionEnd
+
+Function .onInit
+  ; Keep an explicit /D destination or the saved 26.3 destination.
+  ; Follow the process's APPDATA when selecting a fresh default profile.
+  ReadEnvStr $0 "APPDATA"
+  ${If} $0 != ""
+  ${AndIf} $INSTDIR == "$APPDATA\FreeCAD\${PROFILE}\Mod\${APPNAME}"
+    StrCpy $INSTDIR "$0\FreeCAD\${PROFILE}\Mod\${APPNAME}"
   ${EndIf}
 FunctionEnd
 
@@ -160,25 +232,9 @@ Function un.EnsureWritable
   ${If} $0 == "1"
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
       "$INSTDIR\AxisFlow.pyd cannot be removed -- FreeCAD is most likely running with AxisFlow loaded.$\r$\n$\r$\nClose FreeCAD and press Retry." \
-      IDRETRY retry
+      /SD IDCANCEL IDRETRY retry
+    SetErrorLevel 1
     Abort
-  ${EndIf}
-FunctionEnd
-
-; ---- pick a sensible default install dir ----
-Function .onInit
-  ; No "please close FreeCAD" nag here any more: EnsureWritable checks for real
-  ; when the user leaves the directory page, and again before the first file is
-  ; written. A prompt nobody can act on yet is just a click to dismiss.
-
-  ; Prior install wins; else prefer the versioned FreeCAD 1.1 data dir; else plain.
-  ReadRegStr $0 HKCU "Software\${APPNAME}" "InstallDir"
-  ${If} $0 != ""
-    StrCpy $INSTDIR "$0"
-  ${ElseIf} ${FileExists} "$APPDATA\FreeCAD\v1-1\*.*"
-    StrCpy $INSTDIR "$APPDATA\FreeCAD\v1-1\Mod\${APPNAME}"
-  ${Else}
-    StrCpy $INSTDIR "$APPDATA\FreeCAD\Mod\${APPNAME}"
   ${EndIf}
 FunctionEnd
 
@@ -193,30 +249,15 @@ Section "AxisFlow (required)" SecMain
 
   SetOutPath "$INSTDIR"
 
-  ; Ship the STAGED TREE VERBATIM instead of re-listing its contents here.
-  ;
-  ; stage_dist.bat is the single source of truth for what ships; it wipes dist\
-  ; and rebuilds it from an explicit list, so dist\AxisFlow is exactly the
-  ; payload -- .pyd, every axisflow_*.py, package.xml, hotkeys.ini, the docs,
-  ; Resources\ and translations\. Enumerating those files a second time here
-  ; only created a list that could drift out of sync with the staging script,
-  ; and it did: axisflow_transform.py was added to stage_dist.bat but never to
-  ; this list, so installer builds shipped Move/Copy toolbar buttons whose
-  ; commands died on ModuleNotFoundError. (The stale ${SRCDIR}\man\CHANGELOG.md
-  ; entry had rotted the same way, silenced by /nonfatal.)
-  ;
-  ; The wildcard is "*" and not "*.*": LICENSE has no extension. /r recreates
-  ; the sub-directory structure, so Resources\ and translations\ come along.
-  ; Deliberately NOT /nonfatal -- if staging did not run, makensis must fail
-  ; loudly ("File: no files found") rather than emit an empty installer.
+  ; Use the same verified payload as the ZIP. "*" includes LICENSE.
   File /r "${SRCDIR}\*"
 
   ; uninstaller + registration (all under HKCU -- per-user, no admin)
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
-  WriteRegStr HKCU "Software\${APPNAME}" "InstallDir" "$INSTDIR"
-  WriteRegStr HKCU "Software\${APPNAME}" "Version"    "${APPVERSION}"
+  WriteRegStr HKCU "${INSTALLKEY}" "InstallDir" "$INSTDIR"
+  WriteRegStr HKCU "${INSTALLKEY}" "Version"    "${APPVERSION}"
 
   WriteRegStr   HKCU "${UNINSTKEY}" "DisplayName"     "${APPNAME} (FreeCAD ${FCTARGET} workbench)"
   WriteRegStr   HKCU "${UNINSTKEY}" "DisplayVersion"  "${APPVERSION}"
@@ -233,6 +274,7 @@ Section "AxisFlow (required)" SecMain
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKCU "${UNINSTKEY}" "EstimatedSize" "$0"
+  SetErrorLevel 0
 SectionEnd
 
 ; ---- uninstall ----
@@ -241,11 +283,15 @@ Section "Uninstall"
   ; uninstaller would report success and leave the .pyd (and the folder) behind.
   Call un.EnsureWritable
 
-  ; Safety net: only wipe the folder if it really holds our module, so a
-  ; mis-chosen $INSTDIR can never take an unrelated folder with it.
-  IfFileExists "$INSTDIR\AxisFlow.pyd" 0 +2
-    RMDir /r "$INSTDIR"
+  ; The staging manifest supplies the files and directories we own.
+  !include "${UNINSTALL_LIST}"
+  Delete "$INSTDIR\Uninstall.exe"
+  SetOutPath "$TEMP"
+  RMDir "$INSTDIR"
 
-  DeleteRegKey HKCU "${UNINSTKEY}"
-  DeleteRegKey HKCU "Software\${APPNAME}"
+  ReadRegStr $0 HKCU "${INSTALLKEY}" "InstallDir"
+  ${If} $0 == $INSTDIR
+    DeleteRegKey HKCU "${UNINSTKEY}"
+    DeleteRegKey HKCU "${INSTALLKEY}"
+  ${EndIf}
 SectionEnd

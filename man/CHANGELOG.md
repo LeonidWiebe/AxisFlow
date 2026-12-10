@@ -9,7 +9,19 @@ minor releases.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-10
+
+### Added
+- Windows x64 packages for official FreeCAD 26.3 (build 20261203, Python 3.13).
+  The ZIP and NSIS installer share a staging manifest verified against the
+  tested binary. The release includes SHA-256 checksums for both downloads
+  and the packaged module. The installer uses a separate FreeCAD 26.3
+  profile and uninstall registration.
+
 ### Changed
+- The Windows build uses the bundled Coin and FastSignals headers from the
+  FreeCAD 26.3 SDK. The workbench loads resources from the copy selected by
+  FreeCAD's module loader.
 - The floating coordinate panel follows the current FreeCAD theme, including a
   theme switch while the panel exists. Colours come from Qt palette roles of
   the theme that is already loaded; no theme name is guessed and the rest of
@@ -20,24 +32,168 @@ minor releases.
   readable foreground. The saved setting is not rewritten. An explicitly saved
   copy of the factory value is treated as automatic, because it is the same
   value.
-- Coordinate input, locks and shortcuts are unchanged. The panel has not been
-  built or installed, so a running FreeCAD does not show this until a
-  compatible binary is produced.
 - The chord hint uses the panel background and a readable foreground from that
   pair. It does not read the tooltip palette.
 - Restyling a field keeps the selection range and the caret end. A right-to-left
-  selection is restored with a negative `QLineEdit::setSelection` length, and
-  only when the style change moved the range or the caret. This has not been
-  checked in the GUI.
+  selection is restored with a negative `QLineEdit::setSelection` length when
+  the style change moved the range or the caret. Live theme switching and
+  selection preservation still need a dedicated visual check.
+
+### Fixed
+- Distance indexing no longer drags a coordinate that is frozen at a non-zero
+  value. Snapping the live line to the remembered length scales both in-plane
+  components at once, so with X locked at 50 the X field used to move as the
+  cursor drifted towards the indexed length. Scaling now stands down when it
+  would have to move a fixed component; a component frozen at exactly 0 still
+  allows the snap, which is how a length gets indexed along a SmartLock axis.
+  In radial mode a frozen distance blocks distance indexing for the same reason
+  (the snap would rewrite that very field), while a frozen angle does not
+  interfere, because scaling preserves the direction.
+- A transform command with a selection made BEFORE the command ran now starts
+  instead of refusing it. The compass session is opened before the subclass
+  inspects the objects, because aiming the compass from them (Extrude) needs a
+  live session; a subclass that refuses the selection closes the session on the
+  same path a refusal after a picking click takes.
+- Turning AxisFlow off (the panel's power button, its close button or
+  `ToggleActive`) now also stops the tool from handling the mouse. While the
+  service is inactive the Coin callback neither confirms points, nor asks Draft
+  for a snap, nor moves the compass, and it does not mark the event as handled,
+  so clicks select in FreeCAD again. Switching AxisFlow back on resumes the
+  input in the session that was never torn down.
+- A left click with Ctrl, Shift or Alt no longer places a point. Those
+  combinations are FreeCAD gestures — the navigation styles bind Ctrl+left to
+  panning, Shift+left to spinning and adding to the selection — and AxisFlow
+  swallowed them, so the point was placed *and* the gesture never happened. A
+  click is also left to FreeCAD once nothing is being collected any more, i.e.
+  after the command ended, instead of being marked as handled for no reason.
+- Extrude puts the compass orientation back when it ends, whether the sweep was
+  committed or cancelled. It aims the compass along the wire's normal, and the
+  solver is a singleton, so the frame used to survive into the next command —
+  the line demo or a later transform started in the last wire's frame. Move and
+  Copy never touch the plane and still do not.
+- The documentation now matches the shipped defaults: a point is placed by a
+  click or by `P` (`ConfirmPoint`), and `Enter` is `SmartLock`. Several places
+  claimed that `Enter` commits the point, including the line demo's own key
+  list, the Move and Extrude docstrings, the README's status line and both
+  worked examples of "type X, 150, Enter", which in fact toggled the axis
+  constraint and placed nothing. The examples read "X, 150, then P or a click",
+  and the README no longer says in one place that `Enter` is SmartLock and in
+  another that the point key is bound to `Return`. No key was rebound.
+- Object snapping asks Draft for the reference point only while a point has
+  actually been placed. The query used to report "yes, there is a previous
+  point" for the whole active session, so in the idle state `extension`,
+  `parallel`, `perpendicular` and `ortho` snapped against the working-plane
+  origin as if it were the end of a segment. Separately, a failed import of the
+  snapping bridge is no longer cached for the lifetime of the process: it is
+  retried, and again at every activation, because Draft may not have been loaded
+  when the first session started — before, object snapping stayed dead until
+  FreeCAD was restarted.
+- Activating and deactivating the service drop a half-typed two-key chord. With
+  a prefix still pending, `deactivate()` left it set, and since the key lookup
+  runs before the "AxisFlow is off" check the next press was resolved as the
+  second key of a chord, found nothing, and was swallowed — so the `ToggleActive`
+  key appeared dead for one press. The pending prefix is cleared on both,
+  which also hides the panel's chord hint.
+- SmartLock no longer overwrites a value the user typed. It freezes the two
+  "other" fields at 0, and a typed value already pins its field — so "type X,
+  move towards Y, press SmartLock" used to replace the X with 0. Only fields that
+  hold nothing at all are frozen now; a typed value and an existing lock both
+  count as taken. Turning SmartLock off still releases every lock.
+- The panel's layered cancel works in its two data layers again: the middle
+  press releases the typed values and leaves the locks alone, so the next press
+  reaches the locks. Both live in the same override slot, and the old test
+  (`hasKeyValue`) reported a lock and a typed value identically, so that press
+  cleared everything at once and the lock layer was unreachable.
+- Deactivating a tool from inside a Coin callback is no longer deferred as a
+  whole. The service, the panel, the key filter and the camera sensor are
+  released immediately, and only the two `removeChild()` calls are left to the
+  event loop, because removing a node from the graph during its own traversal
+  corrupts Coin's child walk. A new tool started from the same callback
+  therefore gets a fully retired predecessor instead of one whose teardown
+  would later switch the new session off.
+- `AxisFlowTool::activate()` now validates the view before it claims the
+  session and connects the service signals. Both early exits used to run after
+  the connections were made, which left an inactive tool still listening and
+  made the next activation connect every slot a second time.
+- `AxisFlow.setSetting()` converts and checks the value before it calls a
+  setter, so a rejected value is not written. A colour of `"red"` used to be
+  stored as `0xFFFFFFFF` and an integer option given `120.0` was clamped and
+  saved before the error was reported; both now raise and leave the option
+  untouched. An unknown option name still raises `KeyError`.
+- `AxisFlow.setHotkey()` matches the action name case-insensitively, like
+  `setHotkeys()` does, and raises `ValueError` for a name it does not know.
+  Both used to be silent: `setHotkey(code, "LockX")` resolved to no action at
+  all and unbound the key, so a capitalised name or a typo quietly removed a
+  binding. `"none"` and an empty name still unbind.
+- The Draft adapter now unbinds every AxisFlow default key that a Draft command
+  claims for itself, taken from Draft's own *In-Command Shortcuts* preferences:
+  the letters `X`, `Y`, `Z`, `D`, `P`, `O`, `F`, `S`, `E` and `M`, the backtick,
+  `Return`/`Enter` and `Escape`. The `RotateAboutX/Y/Z` chords are dropped as
+  chords — unbinding a single key left `R` waiting as a chord prefix, so it
+  swallowed Draft's relative toggle together with the next press. `T` and `V`
+  collide with nothing Draft uses in a command and are unbound anyway, as they
+  always were; `Space` stays bound. `uninstall()` restores the stored layout
+  including the chords.
+- `Resources` is spelled with a capital R in git as well as on disk. Every
+  build file already expected that spelling, while the repository carried
+  `resources/` and only a case-insensitive filesystem hid the difference — on
+  Linux the CMake configuration and `stage_dist.sh` would have looked for a
+  directory that did not exist. The 0.2.1 entry below recorded the rename on
+  disk; this one is the rename in the index, which is what a clone receives.
+- `InitGui.py` finds its own module folder instead of assuming
+  `getUserAppDataDir()/Mod/AxisFlow`. FreeCAD does not give an `InitGui.py` its
+  `__file__` — it runs the file through `exec(compile(...))` inside a function —
+  so the assumption silently broke every install into a versioned `v1-1/Mod`, a
+  custom `Mod` or a source-build Mod tree: the workbench appeared, but its icons,
+  `hotkeys.ini` and translations did not. It now tries `__file__`, then the
+  module folders FreeCAD itself scanned (`FreeCAD.__ModDirs__`), then `sys.path`
+  and the documented fallbacks, and accepts a candidate only when it holds both
+  `InitGui.py` and `hotkeys.ini`. A miss is logged instead of staying silent.
+  Covered by `tests/initgui_harness.py`.
+- The CMake build requires **3.18** now. Versioned Mod folders are sorted with
+  `COMPARE NATURAL`, because the previous lexicographic sort ranked `v1-10`
+  below `v1-9` and would have kept installing into the older tree the moment a
+  tenth version appeared. `PYTHON_ROOT` joined the other machine paths as a
+  `CACHE PATH`, so all of them can be overridden from the command line, and the
+  boost include path is derived from `PIXI_ENV` instead of repeating the
+  FreeCAD path. Two stale comments are gone: the `/FI` note for a flag that was
+  never passed, and the claim that FreeCAD 1.1 does not use a versioned data
+  directory.
+- The radial distance field shows the in-plane length, the same quantity the
+  solver builds the point from and a LockD holds. It used to read the 3-D
+  length, which includes the out-of-plane component, so with a snapped point
+  above or below the compass plane (or a locked Z) the panel showed a number
+  the lock did not hold. `getState()` now also reports it as `planeDistance`
+  next to the unchanged `distance`.
+- An out-of-range live-line style clamps to the factory style. `setSetting
+  ('liveLineStyle', -1)` landed on 1 (dashed) while the default is 0 (solid), so
+  an invalid value silently changed the line instead of falling back.
+- `AxisFlow.setHotkeys()` refuses a chord whose second key is zero or negative,
+  and leaves the key map untouched. Such a binding can never be typed and it
+  turns the first key into a prefix, so that key quietly stopped working alone.
+- `AxisFlow.setCompassVisible()` reports a value whose truth test fails instead
+  of hiding the compass. `PyObject_IsTrue` returns -1 on error, and the binding
+  compared it with `!= 1`, which read the failure as "not true".
+- A `modecallback` exception is printed and swallowed like the other bridge
+  callbacks. It runs from the service's signal, i.e. inside the key/event
+  dispatch, and was the one call without that guard.
+- `AxisFlowPanel::parseField` is gone; nothing called it (`pushFieldValue`
+  parses through the unit-aware `parseQuantity`).
+- The Tier 2 suite (`TestAxisFlow.py`) no longer fails when FreeCAD runs it
+  without a 3D view (`FreeCAD --run-test TestAxisFlow`): the tests that need a
+  live session skip instead. A hotkey test that left F11 bound to `LockX` for
+  the rest of the session now restores the key map.
+
 
 ## [0.2.1] - 2026-07-27
 
 ### Added
 - **Extrude command** (`AxisFlow_Extrude`, `axisflow_extrude.py`): sweep a planar
   wire into a surface. Picking the wire stands the compass up along its normal,
-  so the compass **X axis is the sweep** and the height is typed (`X`, `150`,
-  Enter) rather than dragged for. The surface grows live while the cursor moves.
-  Letting the cursor wander off the axis gives an oblique extrusion on purpose --
+  so the compass **X axis is the sweep** and the height is typed (`X`, `150`
+  then `P` or a click) rather than dragged for. The surface grows live while the
+  cursor moves. Letting the cursor wander off the axis gives an oblique
+  extrusion on purpose --
   `X` or SmartLock is how you ask for square. The result is a parametric
   `Part::Extrusion` with `Solid = False`, direction in `Dir` and height in
   `LengthFwd`, so the height stays a single editable number afterwards. The core
@@ -221,7 +377,7 @@ minor releases.
 - **Move and Copy commands** driven by the compass (`AxisFlow_Move`,
   `AxisFlow_Copy`). Pick a base point, then a target -- and because the compass
   anchors on the base point, the second one is normally *typed* as a
-  displacement (press X, type 150, Enter) rather than hunted for with the
+  displacement (press X, type 150, then P or a click) rather than hunted for with the
   mouse. With objects already selected they are used; with nothing selected the
   first click both picks the object under the cursor and serves as the base
   point, so one click does what Draft asks two for. Preview is a Draft ghost,
@@ -628,6 +784,7 @@ with FreeCAD [Package Metadata](https://wiki.freecad.org/Package_Metadata)
 > the entry above describes the project's state at that point rather than a
 > granular per-release diff.
 
+[0.3.0]: https://github.com/LeonidWiebe/AxisFlow/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/LeonidWiebe/AxisFlow/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/LeonidWiebe/AxisFlow/compare/v0.1.2...v0.2.0
 [0.1.3]: https://github.com/LeonidWiebe/AxisFlow/compare/v0.1.2...v0.1.3

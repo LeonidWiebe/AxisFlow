@@ -55,10 +55,17 @@ struct IndexingInput {
     // axis indexing" gate used to live here and made the feature disappear the
     // moment a field was frozen by hotkey.
     // "Fixed" means the slot holds a value, whether typed or locked: indexing
-    // must not overwrite a typed coordinate either.
+    // must not overwrite a typed coordinate either. Distance indexing scales
+    // both in-plane components, so it consults these two as well (see the
+    // distance block).
     bool   fixedU { false };    // in-plane U (X) coordinate is fixed
     bool   fixedV { false };    // in-plane V (Y) coordinate is fixed
     bool   fixedN { false };    // normal (Z) coordinate is fixed
+    /** Radial mode: the DISTANCE is fixed. Scaling the offset to the indexed
+     *  length would rewrite exactly that field, so distance indexing stands
+     *  down. A fixed ANGLE does not interfere: scaling keeps the direction,
+     *  and the direction is the angle. */
+    bool   fixedDist { false };
     /** Axis indexing cannot run at all: in radial mode a projection onto an
      *  axis changes BOTH the distance and the angle, so a fixed distance or
      *  angle rules it out wholesale. */
@@ -180,7 +187,17 @@ inline IndexingResult computeIndexing(const IndexingInput& in)
     // while the user is typing a coordinate: the typed value already pins the
     // point, so the candidate point would be misleading (and the snap would
     // fight the entered value).
-    if (in.useDistance && !in.entryActive
+    //
+    // Scaling to the indexed length rewrites BOTH in-plane components, so it
+    // may only run where neither of them is frozen at a non-zero value (by a
+    // lock or by a typed value). A component frozen AT zero is no conflict:
+    // scaling keeps a zero zero, which is exactly how a length gets indexed
+    // along a SmartLock axis. In radial mode a frozen DISTANCE is rewritten by
+    // the scaling itself, hence the separate gate.
+    const bool scalingMovesFixedU = in.fixedU && std::fabs(r.lx) > 1e-9;
+    const bool scalingMovesFixedV = in.fixedV && std::fabs(r.ly) > 1e-9;
+    if (in.useDistance && !in.entryActive && !in.fixedDist
+        && !scalingMovesFixedU && !scalingMovesFixedV
         && !std::isnan(in.indexedDistance) && in.indexedDistance > 0.0) {
         const double L = std::sqrt(r.lx * r.lx + r.ly * r.ly);
         if (L > 1e-9) {

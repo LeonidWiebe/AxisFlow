@@ -6,7 +6,8 @@ compass -> unit-aware entry -> axis lock -> confirmed point -> real geometry wit
 undo, a live preview of the in-progress polyline, and multi-line drawing.
 
 Keys while drawing (defaults):
-    click / Enter   place a point (Enter commits typed coordinates)
+    click / P       place a point (P commits the typed coordinates)
+    Enter           SmartLock: constrain movement to the nearest axis
     Escape          finish THIS line (it is saved) and start a new one; the
                     compass and coordinate window stay up
     backtick  (`)   finish the current line AND end the command (tears down)

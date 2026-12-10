@@ -26,69 +26,73 @@ vice-versa. Therefore:
   (state exactly which one), and
 - **test the ZIP on a clean install** of that FreeCAD before publishing.
 
-Name releases accordingly, e.g. `AxisFlow-0.2.1-win64-FC1.1.zip`.
+Name releases accordingly, e.g. `AxisFlow-0.3.0-win64-FC26.3.zip`.
 
-## Cutting a release (maintainer)
+## Cutting a Windows release
 
-0. On a fresh clone, run `run_tests.bat` FIRST: it is the only script that
-   configures CMake. `stage_dist.bat` (and so `make_release.bat` and
-   `build_installer.bat`) only builds an already-configured `build\` tree.
+Build and test AxisFlow against the target FreeCAD SDK. AxisFlow 0.3.0 uses
+official FreeCAD 26.3 (build 20261203), Windows x64, and Python 3.13.
+Use the official application to verify runtime compatibility.
+[Windows build instructions](BUILD_WINDOWS.md) · [Test instructions](TESTING.md)
 
-0b. NSIS does not need to be on PATH for `build_installer.bat` -- it also looks
-   in both default `Program Files\NSIS\` locations. Installed elsewhere?
-   `set "MAKENSIS=D:\path\to\NSIS\makensis.exe" && build_installer.bat`.
+Run staging once with the hash of the tested module. The default binary path
+is `build\fc263-release\bin\RelWithDebInfo\AxisFlow.pyd`. Set `AXISFLOW_PYD`
+to select a specific file, or set `AXISFLOW_BUILD_DIR` and `CONFIG` to select
+a build tree and configuration.
 
-0c. Branding artwork: the installer picks up `installer\assets\` if it is there
-   and falls back to the stock NSIS look if it is not. NSIS reads neither PNG
-   nor SVG, so regenerate from the source art after changing it --
-   `python installer/make_assets.py` turns `logotip.png` into the two BMPs and
-   `logotip2.png` into the .ico -- and COMMIT the results. The installer build
-   itself must keep needing nothing but makensis.
+```bat
+set "AXISFLOW_PYD_SHA256=REPLACE_WITH_TESTED_SHA256"
+stage_dist.bat
+make_release.bat
+build_installer.bat
+```
 
-1. Bump the version in ALL of these -- they drift apart otherwise:
-   `package.xml` (`<version>` and `<date>`), `CMakeLists.txt` (`project(...)`),
-   `make_release.bat`, `build_installer.bat`, `installer/AxisFlow.nsi`
-   (`APPVERSION`) and the line under the title in `README.md`. Move the
-   `[Unreleased]` notes in `CHANGELOG.md` under a new dated version heading and
-   update the compare links.
-2. Refresh the translations (`python update_translations.py`) and translate
-   anything it leaves marked `type="unfinished"`; the `.qm` files are what
-   actually ship.
-3. Build + run the tests once (`run_tests.bat`), and ALL the offline harnesses:
-   `python3 tests/demo_arc_harness.py`, `tests/transform_harness.py` and
-   `tests/extrude_harness.py`. They need nothing but python3, so there is no
-   excuse for skipping one.
-4. Build the module and package it:
-   ```bat
-   cmake --build build --config RelWithDebInfo --target AxisFlow
-   make_release.bat
-   ```
-   This produces `AxisFlow-<version>-win64-FC1.1.zip` containing a single
-   `AxisFlow\` folder with the runtime files only (the `.pyd`, the `.py` glue
-   including `axisflow_snapping.py`, `axisflow_demo.py`, `axisflow_transform.py`,
-   `axisflow_settings.py`, `Resources\`, `translations\*.qm`,
-   `hotkeys.ini`, `package.xml`) — no sources, tests, or build artifacts.
-   `stage_dist.bat` / `stage_dist.sh` are the single source of truth for that
-   list: **every newly shipped file must be added there and to the CMake
-   `install()` rules**, or it will be missing from installs (this has bitten us
-   with the translations and with `package.xml`).
-5. Test the ZIP on a clean FreeCAD (unzip into `Mod`, restart, use it).
-6. On GitHub: create a **tag** (e.g. `v0.2.1`) and a **Release**, attach the ZIP,
-   paste install instructions + which FreeCAD build it targets.
+Staging records the SHA-256 of every payload file. The ZIP and NSIS build
+verify that manifest and consume the same tree. The outputs in `dist` are
+`AxisFlow-0.3.0-win64-FC26.3.zip` and
+`AxisFlow-0.3.0-win64-FC26.3-setup.exe`. The stage's `manifest.json` is next to
+its `AxisFlow` folder. Each package includes the workbench, resources,
+translations and documentation.
 
-## Installing (end users)
+After running the package checks, write the SHA-256 file from the repository
+root in PowerShell. The module entry uses its path inside the ZIP.
 
-1. Download `AxisFlow-<version>-win64-FC1.1.zip` from the Releases page.
-2. Unzip so that the `AxisFlow` folder lands in your FreeCAD `Mod` directory:
-   - Windows: `%APPDATA%\FreeCAD\Mod\`
-   (final path: `...\FreeCAD\Mod\AxisFlow\InitGui.py`)
-   - The exact folder is shown by, in FreeCAD's Python console:
-     `App.getUserAppDataDir()`
-3. Fully restart FreeCAD.
-4. Pick **AxisFlow** from the workbench selector.
+```powershell
+$name = 'AxisFlow-0.3.0-win64-FC26.3'
+$files = [ordered]@{
+    'AxisFlow/AxisFlow.pyd' = "dist/$name-stage/AxisFlow/AxisFlow.pyd"
+    "$name.zip" = "dist/$name.zip"
+    "$name-setup.exe" = "dist/$name-setup.exe"
+}
+$files.GetEnumerator() | ForEach-Object {
+    $hash = (Get-FileHash -LiteralPath $_.Value -Algorithm SHA256).Hash
+    "{0}  {1}" -f $hash.ToLowerInvariant(), $_.Key
+} | Set-Content -LiteralPath "dist/$name-SHA256SUMS.txt" -Encoding ascii
+```
 
-If it doesn't appear, this build likely doesn't match your FreeCAD's ABI — use a
-release built for your FreeCAD version.
+`build_installer.bat` checks PATH and the standard NSIS install locations.
+Set `MAKENSIS` to select a different compiler. NSIS uses the artwork in
+`installer\assets` when present.
+
+For a new release, update the version in `package.xml`, `CMakeLists.txt`,
+`installer/AxisFlow.nsi`, the README and the changelog. When changing the
+target FreeCAD, also update the package metadata, archive name and installer
+profile. Test the ZIP and installer on a clean target FreeCAD and alongside
+the previous version. Tag the tested source as `v0.3.0`, create a GitHub
+release for the tag, and attach the ZIP, NSIS installer and
+`AxisFlow-0.3.0-win64-FC26.3-SHA256SUMS.txt`. Verify the uploaded files
+against the local hashes before publishing.
+
+## Installing the Windows binary
+
+Use the NSIS installer or extract the ZIP so the `AxisFlow` folder lands in
+`%APPDATA%\FreeCAD\v26-3\Mod`, creating the directory if needed. The
+installer records its own per-user uninstall entry. For a dedicated custom
+FreeCAD 26.3 profile, use its `Mod\AxisFlow` folder. Check the active data
+directory with `App.getUserAppDataDir()` in FreeCAD's Python console.
+Restart FreeCAD 26.3 and select AxisFlow.
+
+Keep FreeCAD 1.1 and AxisFlow 0.2.1 in the 1.1 profile.
 
 ## Optional distribution niceties
 
@@ -98,16 +102,6 @@ release built for your FreeCAD version.
   into the repo alongside the `.py`/`Resources`, matching users get a one-click
   install. It only works for that one platform/ABI, so keep the ZIP as the main
   channel.
-- **Windows installer (NSIS)**: nicer UX than a raw ZIP. Build it with
-  `build_installer.bat` (needs [NSIS](https://nsis.sourceforge.io) on PATH); it
-  stages the runtime files via `stage_dist.bat` and compiles
-  `installer\AxisFlow.nsi` into `AxisFlow-<version>-win64-FC1.1-setup.exe`. The
-  installer is **per-user** (no admin): it installs into the FreeCAD `Mod`
-  folder (auto-detecting the versioned `...\FreeCAD\v1-1\Mod` when present, with
-  a directory page to override), registers an uninstaller in *Apps & features*
-  under `HKCU`, and ships **only** the workbench files (Qt/Coin/Python come from
-  FreeCAD). The same ABI rule applies -- build against the target FreeCAD and
-  test the `setup.exe` on a clean install.
 - **Linux (prebuilt tarball + one-liner)**: `stage_dist.sh` builds the module and
   packages `AxisFlow-1_1-linux-<arch>-FC1.1.tar.gz` plus `SHA256SUMS.txt`. Upload
   both to the GitHub Release (tag `v<version>`). Users install with one command,
@@ -120,6 +114,3 @@ release built for your FreeCAD version.
   cross-platform (find FreeCAD/Qt/Coin, emit a prefix-less `AxisFlow.so`) before
   `stage_dist.sh` can build the Linux binary. Flatpak/Snap FreeCAD are out of
   scope for a prebuilt (their `.so` must be built inside their SDK/runtime).
-- **LICENSE**: `package.xml` references a `LICENSE` file. Easiest is to let
-  GitHub add it when creating the repo (choose *LGPL-2.1*), or drop the official
-  LGPL-2.1 text into `LICENSE`.

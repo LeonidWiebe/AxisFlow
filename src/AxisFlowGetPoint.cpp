@@ -157,9 +157,17 @@ void GetPointBridge::callMode()
 {
     if (!_modeCb) return;
     Base::PyGILStateLocker lock;
-    PyObject* res = PyObject_CallFunction(_modeCb, nullptr);
-    if (res) Py_DECREF(res);
-    else     PyErr_Print();
+    // Same wrapping as the neighbouring calls: a consumer exception is printed
+    // and swallowed, never thrown back into Qt/Coin -- this runs straight from
+    // the service's signal, i.e. inside the key/event dispatch.
+    try {
+        PyObject* res = PyObject_CallFunction(_modeCb, nullptr);
+        if (res) Py_DECREF(res);
+        else     PyErr_Print();
+    }
+    catch (...) {
+        PyErr_Print();
+    }
 }
 
 void GetPointBridge::callFinish()

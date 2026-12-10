@@ -17,7 +17,9 @@
 namespace AxisFlowGui { class AxisFlowEventFilter; }
 
 class SoCamera;
+class SoNode;
 class SoNodeSensor;
+class SoSeparator;
 class SoSensor;
 
 namespace AxisFlowGui {
@@ -124,6 +126,10 @@ private:
     /** The actual work; handleCoinEvent only wraps it in the re-entrancy
      *  guard. Kept apart so the guard cannot be escaped by an early return. */
     void        handleCoinEventBody(SoEventCallback* node);
+    /** Detach one of our nodes from the view's root separator, by node. Works
+     *  with a null graph (the document closed and took it) and with a node that
+     *  is no longer a child. */
+    static void removeFromRoot(SoSeparator* root, SoNode* node);
 
     /** Cancel key: finish the command outright. */
     void cancelInput();
@@ -135,6 +141,15 @@ private:
     /** Ask Draft's Snapper for a snapped point at a screen position.
      *  Returns true and fills @p out on a hit; false means "no snap". */
     bool querySnap(const SbVec2s& pixel, Base::Vector3d& out);
+    /** Forget the resolved snapping bridge so the next query imports it again.
+     *  Called on activation: a session that starts after Draft finally loaded
+     *  must be able to use object snapping. */
+    static void resetSnapBridge();
+    /** The cached `axisflow_snapping.snap` function, resolved lazily. Held as
+     *  void* so this header stays free of Python.h. */
+    static void* s_snapFn;
+    /** Queries left before a second import attempt; <=0 means "try now". */
+    static int s_snapRetryIn;
     /** Hide Draft's snap markers when the tool ends. */
     static void hideSnapMarkers();
 
@@ -194,18 +209,21 @@ private:
      * Handling a mouse move calls into Python (object snapping, and
      * cursorMoved -> the getPoint consumer), and the consumer is free to end
      * the session from there -- the line demo does exactly that when it notices
-     * that the document changed under it. Tearing down synchronously would
-     * remove and unref the very SoEventCallback that Coin is dispatching
-     * through, and whose setHandled() is called moments later: an access
-     * violation. While the guard is up, deactivate() only records the request
-     * and the teardown runs from the event loop instead.
+     * that the document changed under it. Removing the SoEventCallback that
+     * Coin is currently dispatching through, and its sibling compass node,
+     * would corrupt the traversal: Coin walks the child list by index, so a
+     * removal mid-walk shifts the rest down and skips a sibling, and the
+     * action's own path stack keeps pointing at the node that went away. While
+     * the guard is up, deactivate() does all of its work EXCEPT the two
+     * removeChild() calls, which the event loop performs instead; the tool is
+     * inert from that moment on (see the gate at the top of
+     * handleCoinEventBody).
      *
      * The keyboard path never hit this, which is why ending with the backtick
      * always looked fine: keys arrive through the Qt filter, not through Coin.
      */
     SbVec2s              _lastPixel { -1, -1 };
     bool                 _inCoinCallback     { false };
-    bool                 _deactivateDeferred { false };
 
     Base::Vector3d       _lastPoint;
     InputState           _state { InputState::Idle };

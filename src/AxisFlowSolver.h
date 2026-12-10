@@ -82,6 +82,15 @@ public:
     void setValueDist(double v);
     void setValueAngle(double v);   // degrees
 
+    /** Freeze a slot at 0 as a LOCK, but only when nothing holds it: a typed
+     *  value and an existing lock both count as taken. Returns false (slot
+     *  untouched) when it was taken. This is the rule SmartLock needs -- it adds
+     *  to the constraint, it must not overwrite what the user asked for -- and
+     *  it lives here so Tier 1 can check it. @p slot is one LockBit. */
+    bool lockZeroIfFree(unsigned slot);
+    /** Is @p slot free of both a typed value and a lock? */
+    bool slotFree(unsigned slot) const;
+
     /** Freeze a slot at @p v as a user LOCK (sets the matching LockBit). */
     void lockValueX(double v);
     void lockValueY(double v);
@@ -95,6 +104,13 @@ public:
     bool anyLock() const { return _lockMask != 0; }
     /** A typed (non-lock) override is present -- suppresses distance indexing. */
     bool typedEntryActive() const;
+    /** The same rule, reported per slot: the LockBit of each slot that holds a
+     *  TYPED value (a lock keeps its own bit). Lets the panel tell "the user
+     *  typed this" from "the user locked this" -- the two layers the layered
+     *  cancel has to respect. */
+    unsigned typedMask() const;
+    /** Release the TYPED values only, leaving locks in place. */
+    void clearTypedValues();
     /** An in-plane slot is locked (rect: X/Y; polar: dist/angle) -- suppresses
      *  the axis candidate, which would just duplicate the lock. */
     /** Any in-plane slot locked (X/Y in rectangular, distance/angle in radial).
@@ -170,6 +186,10 @@ public:
     Base::Vector3d getLocalOffset() const;
 
     double getDistance() const;
+    /** The in-plane length only, i.e. what the polar distance field shows and
+     *  what a LockD freezes. getDistance() includes the out-of-plane component,
+     *  so the two differ whenever the point leaves the compass plane. */
+    double getPlaneDistance() const;
     double getAngleDeg() const;
 
     /** The axis (X or Y) whose direction is closest to the current cursor

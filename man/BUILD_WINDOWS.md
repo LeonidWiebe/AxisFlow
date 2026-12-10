@@ -1,70 +1,56 @@
-# Сборка AxisFlow (Qt6 + pixi + FreeCAD из исходников)
+# Сборка AxisFlow 0.3.0 для FreeCAD 26.3 на Windows
 
-## Конфигурация найдена:
-- Qt6:        C:\projects\FreeCAD111\.pixi\envs\default\Library\lib\cmake\Qt6
-- Coin4:      C:\projects\FreeCAD111\.pixi\envs\default\Library\lib\Coin4.lib
-- FreeCAD src: C:\projects\FreeCAD111\src
-- FreeCAD build: C:\projects\FreeCAD111\build\release
+Целевая среда — официальный FreeCAD 26.3 для Windows x64, сборка `20261203`.
+В ней используются Python 3.13.18, Qt и PySide 6.11.3, Coin 4.0.10 и OCCT 8.0.2.
+Для сборки нужны Visual Studio 2022 с компонентами C++ x64 и Windows SDK,
+Pixi и CMake. Для установщика дополнительно понадобится NSIS.
+[FreeCAD 26.3](https://github.com/FreeCAD/FreeCAD/releases/tag/26.3)
 
----
+## Подготовка SDK
 
-## Шаг 1 — Открой Developer Command Prompt
+1. Возьмите исходники тега FreeCAD `26.3` (коммит
+   `bdfd04f951df2520c80ef7229a83e37b1d89d4a2`). В корне FreeCAD выполните
+   `pixi install --locked` с lock-файлом этого тега.
+2. Соберите FreeCAD по Windows-ветке `package/bundle/build.sh`, которая
+   использует пресет `conda-windows-release` в окружении Pixi и каталог
+   `build/bundle-release`. Для SDK AxisFlow достаточно выполнить
+   `cmake --build build/bundle-release --target FreeCADBase FreeCADApp FreeCADGui Coin`
+   после конфигурации по этому рецепту. Оставьте исходники и дерево сборки
+   FreeCAD на месте. AxisFlow использует заголовки из обоих деревьев и
+   импортные библиотеки `FreeCADBase.lib`, `FreeCADApp.lib`,
+   `FreeCADGui.lib` и `Coin4.lib` из `build/bundle-release/lib`.
+3. Подготовьте официальный FreeCAD 26.3 x64 для проверки модуля в GUI.
+   Используйте отдельный каталог данных для проверок.
 
-Пуск → Visual Studio 2022 → **Developer Command Prompt for VS 2022**
-(не PowerShell — обычный cmd с настроенным MSVC)
+## Сборка и установка модуля
 
----
-
-## Шаг 2 — Войди в pixi окружение
-
-```bat
-cd C:\projects\FreeCAD111
-pixi shell
-```
-
-Если pixi shell не работает в cmd, используй:
-```bat
-pixi run cmd
-```
-
----
-
-## Шаг 3 — Configure + Build + Install (три команды)
+Откройте **x64 Native Tools Command Prompt for VS 2022** и перейдите в корень
+AxisFlow. Подставьте путь к исходникам FreeCAD и выберите каталог данных для
+испытаний. Ниже `FC263_PROFILE` указывает на корень каталога данных.
 
 ```bat
-cd C:\path\to\AxisFlow
+set "FC263_ROOT=C:\projects\AxisFlow\build\fc263-sdk"
+set "FC263_PIXI=%FC263_ROOT%\.pixi\envs\default"
+set "FC263_BUILD=%FC263_ROOT%\build\bundle-release"
+set "FC263_PROFILE=C:\projects\AxisFlow\build\fc263-profile"
+set "PATH=%FC263_BUILD%\bin;%FC263_PIXI%\Library\bin;%FC263_PIXI%;%PATH%"
 
-cmake -B build -G "Visual Studio 17 2022" -A x64
-
-cmake --build build --config RelWithDebInfo
-
-cmake --install build --config RelWithDebInfo
+cmake -S . -B build/fc263-release -G "Visual Studio 17 2022" -A x64 ^
+  -DPIXI_ENV="%FC263_PIXI%/Library" -DPYTHON_ROOT="%FC263_PIXI%" ^
+  -DCMAKE_PREFIX_PATH="%FC263_PIXI%/Library" ^
+  -DFREECAD_SRC="%FC263_ROOT%/src" -DFREECAD_BUILD="%FC263_BUILD%" ^
+  -DFREECAD_MOD_DIR="%FC263_PROFILE%/Mod/AxisFlow" -DAXISFLOW_BUILD_TESTS=OFF
+cmake --build build/fc263-release --config RelWithDebInfo --target AxisFlow
+cmake --install build/fc263-release --config RelWithDebInfo
 ```
 
-Всё. CMakeLists.txt уже содержит жёстко прописанные пути под твою машину.
+Запустите официальный FreeCAD из окна с исходным `PATH`, задав
+`FREECAD_USER_DATA` равной `FC263_PROFILE`. Проверьте путь через
+`App.getUserAppDataDir()` в Python-консоли FreeCAD, выберите верстак
+**AxisFlow** и откройте компас. Для Tier 2 положите `README.md` из
+репозитория рядом с установленным `TestAxisFlow.py`. Тест настроек сверяет
+описание значений по умолчанию в README.
 
----
-
-## Результат
-
-После install файлы окажутся в:
-```
-%APPDATA%\FreeCAD\Mod\AxisFlow\AxisFlow.pyd
-%APPDATA%\FreeCAD\Mod\AxisFlow\InitGui.py
-%APPDATA%\FreeCAD\Mod\AxisFlow\axisflow_snapping.py, axisflow_demo.py,
-                                    axisflow_transform.py, axisflow_settings.py
-%APPDATA%\FreeCAD\Mod\AxisFlow\Resources\icons\*.svg
-```
-
-Запусти FreeCAD → выбери верстак AxisFlow → кнопки Activate / Draw line / Toggle live line / Settings.
-
----
-
-## Если нужно поменять пути (другая машина)
-
-В CMakeLists.txt три переменные вверху:
-```cmake
-set(PIXI_ENV      "C:/projects/FreeCAD111/.pixi/envs/default/Library")
-set(FREECAD_SRC   "C:/projects/FreeCAD111/src")
-set(FREECAD_BUILD "C:/projects/FreeCAD111/build/release")
-```
+Путь к файлу для упаковки — `build/fc263-release/bin/RelWithDebInfo/AxisFlow.pyd`.
+Для Tier 1 используйте отдельное дерево `build/fc263-test`.
+[Проверки](TESTING.md) · [Подготовка релиза](RELEASE.md)

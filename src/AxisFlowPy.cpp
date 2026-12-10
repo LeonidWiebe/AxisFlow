@@ -184,7 +184,14 @@ PyObject* axisflow_setCompassVisible(PyObject*, PyObject* args)
     // Note the inversion: the Python API is phrased as "visible", the service
     // stores "hidden". Callers think in terms of showing something; the service
     // needs a flag that defaults to off so nothing has to opt in.
-    AxisFlowService::instance().setCompassHidden(PyObject_IsTrue(o) != 1);
+    //
+    // PyObject_IsTrue returns -1 on error, and "!= 1" reads that as "not true",
+    // i.e. a failed truth test hid the compass. A value that cannot answer the
+    // question must leave the display alone and report the error.
+    const int truth = PyObject_IsTrue(o);
+    if (truth < 0)
+        return nullptr;
+    AxisFlowService::instance().setCompassHidden(truth == 0);
     Py_RETURN_NONE;
 }
 
@@ -342,6 +349,7 @@ PyObject* axisflow_getState(PyObject*, PyObject*)
         d.setItem("origin",      Py::Vector(svc.origin()));
         d.setItem("planeNormal", Py::Vector(svc.planeNormal()));
         d.setItem("distance",    Py::Float(svc.distance()));
+        d.setItem("planeDistance", Py::Float(svc.planeDistance()));
         d.setItem("angle",       Py::Float(svc.angleDeg()));
         d.setItem("indexedDistance",
                   svc.hasIndexedDistance() ? Py::Object(Py::Float(svc.indexedDistance()))
@@ -606,6 +614,15 @@ PyObject* axisflow_setHotkeys(PyObject*, PyObject* args)
         const long k2 = (m == 2) ? PyLong_AsLong(PySequence_Fast_GET_ITEM(pair, 1)) : 0;
         Py_DECREF(pair);
         if (PyErr_Occurred()) { Py_DECREF(fast); return nullptr; }
+        // A chord with a dead second key is not a chord: it would bind a
+        // combination that can never be typed and, worse, would keep the FIRST
+        // key waiting as a prefix, so that key stopped working on its own.
+        if (m == 2 && k2 <= 0) {
+            Py_DECREF(fast);
+            PyErr_SetString(PyExc_ValueError,
+                            "the second key of a chord must be a positive Qt key code");
+            return nullptr;
+        }
         if (k1 > 0) keys.push_back(KeyChord{static_cast<int>(k1), static_cast<int>(k2)});
     }
     Py_DECREF(fast);
@@ -632,10 +649,28 @@ PyObject* axisflow_setHotkey(PyObject*, PyObject* args)
     int persist = 1;
     if (!PyArg_ParseTuple(args, "is|p", &qtKey, &action, &persist))
         return nullptr;
+
+    // Same normalisation as setHotkeys(): the canonical spelling from
+    // getSettings() and a lower-case one both work.
     std::string s(action ? action : "");
-    // 'none' unbinds. persist=False keeps the change session-scoped (used by
-    // the Draft adapter, which must not overwrite the user's stored layout).
-    AxisFlowService::instance().setHotkey(qtKey, actionFromString(s), persist != 0);
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c){ return static_cast<char>(::tolower(c)); });
+
+    // 'none' (and an empty name) unbind, persist=False keeps the change
+    // session-scoped (used by the Draft adapter, which must not overwrite the
+    // user's stored layout). Anything else must NAME a real action: a typo used
+    // to resolve to AxisAction::None and quietly unbind the key instead.
+    if (s.empty() || s == "none") {
+        AxisFlowService::instance().setHotkey(qtKey, AxisAction::None, persist != 0);
+        Py_RETURN_NONE;
+    }
+
+    const AxisAction a = actionFromString(s);
+    if (a == AxisAction::None) {
+        PyErr_SetString(PyExc_ValueError, "unknown AxisFlow action name");
+        return nullptr;
+    }
+    AxisFlowService::instance().setHotkey(qtKey, a, persist != 0);
     Py_RETURN_NONE;
 }
 
@@ -751,6 +786,122 @@ PyObject* axisflow_getDefaultSettings(PyObject*, PyObject*)
     return d;
 }
 
+// ---------------------------------------------------------------------------
+// setSetting() dispatch table.
+//
+// The value has to be converted and CHECKED before a setter runs: handing
+// PyLong_AsLong()'s failure value straight to the setter writes a nonsense
+// number into the parameter tree and only then reports the error. One table
+// keeps the conversion, the error check and the setter in one place instead of
+// copying the same three steps twenty-five times.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct SettingValue {
+    long          asInt      { 0 };
+    unsigned long asUnsigned { 0 };
+    double        asDouble   { 0.0 };
+    bool          asBool     { false };
+};
+
+struct SettingEntry {
+    enum class Kind { Int, Unsigned, Double, Bool };
+
+    const char* name;
+    Kind        kind;
+    void (*apply)(AxisFlowSettings&, const SettingValue&);
+};
+
+const std::vector<SettingEntry>& settingTable()
+{
+    using K = SettingEntry::Kind;
+    static const std::vector<SettingEntry> table {
+        { "compassSize", K::Int,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setCompassSizePx(int(v.asInt)); } },
+        { "axisThickness", K::Int,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setAxisThicknessPx(int(v.asInt)); } },
+        { "axisStartPct", K::Double,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setAxisStartPct(v.asDouble); } },
+        { "axisLengthPct", K::Double,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setAxisLengthPct(v.asDouble); } },
+        { "axisColorX", K::Unsigned,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setAxisColorX(v.asUnsigned); } },
+        { "axisColorY", K::Unsigned,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setAxisColorY(v.asUnsigned); } },
+        { "activeFieldColor", K::Unsigned,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setActiveFieldColor(v.asUnsigned); } },
+        { "fillTransparency", K::Double,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setFillTransparency(v.asDouble); } },
+        { "alwaysShowCompass", K::Bool,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setAlwaysShowCompass(v.asBool); } },
+        { "compassAnimation", K::Bool,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setCompassAnimation(v.asBool); } },
+        { "liveLineEnabled", K::Bool,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setLiveLineEnabled(v.asBool); } },
+        { "liveLineStyle", K::Int,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setLiveLineStyle(int(v.asInt)); } },
+        { "liveLineColor", K::Unsigned,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setLiveLineColor(v.asUnsigned); } },
+        { "compassPathEnabled", K::Bool,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setCompassPathEnabled(v.asBool); } },
+        { "compassPathStyle", K::Int,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setCompassPathStyle(int(v.asInt)); } },
+        { "compassPathColor", K::Unsigned,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setCompassPathColor(v.asUnsigned); } },
+        { "useDistanceIndexing", K::Bool,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setUseDistanceIndexing(v.asBool); } },
+        { "useAxesIndexing", K::Bool,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setUseAxesIndexing(v.asBool); } },
+        { "indexingTolerance", K::Int,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setIndexingTolerance(int(v.asInt)); } },
+        { "liveLineTransparency", K::Double,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setLiveLineTransparency(v.asDouble); } },
+        { "indexingAxisWeight", K::Int,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setIndexingAxisWeight(int(v.asInt)); } },
+        { "indexingAxisTransparency", K::Double,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setIndexingAxisTransparency(v.asDouble); } },
+        { "useSnapping", K::Bool,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setUseSnapping(v.asBool); } },
+        { "smartNegativeDirection", K::Bool,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setSmartNegativeDirection(v.asBool); } },
+        { "focusAdvanceOnMove", K::Bool,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setFocusAdvanceOnMove(v.asBool); } },
+        { "compassFollowDirection", K::Int,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setCompassFollowDirection(int(v.asInt)); } },
+        { "compassRotateAnimation", K::Double,
+          [](AxisFlowSettings& s, const SettingValue& v) { s.setCompassRotateAnimation(v.asDouble); } },
+    };
+    return table;
+}
+
+/** Convert @p val for @p kind. False leaves a Python exception set and NOTHING
+ *  written -- the whole point of doing this before the setter runs. */
+bool convertSettingValue(PyObject* val, SettingEntry::Kind kind, SettingValue& out)
+{
+    switch (kind) {
+    case SettingEntry::Kind::Int:
+        out.asInt = PyLong_AsLong(val);
+        return !(out.asInt == -1 && PyErr_Occurred());
+    case SettingEntry::Kind::Unsigned:
+        out.asUnsigned = PyLong_AsUnsignedLong(val);
+        return !(out.asUnsigned == static_cast<unsigned long>(-1) && PyErr_Occurred());
+    case SettingEntry::Kind::Double:
+        out.asDouble = PyFloat_AsDouble(val);
+        return !(out.asDouble == -1.0 && PyErr_Occurred());
+    case SettingEntry::Kind::Bool: {
+        const int truth = PyObject_IsTrue(val);
+        if (truth < 0)
+            return false;
+        out.asBool = (truth != 0);
+        return true;
+    }
+    }
+    return false;
+}
+
+} // namespace
+
 PyObject* axisflow_setSetting(PyObject*, PyObject* args)
 {
     const char* name = nullptr;
@@ -758,44 +909,21 @@ PyObject* axisflow_setSetting(PyObject*, PyObject* args)
     if (!PyArg_ParseTuple(args, "sO", &name, &val))
         return nullptr;
 
-    AxisFlowSettings& s = AxisFlowSettings::instance();
     const std::string k(name ? name : "");
-
-    if (k == "compassSize")            s.setCompassSizePx(static_cast<int>(PyLong_AsLong(val)));
-    else if (k == "axisThickness")     s.setAxisThicknessPx(static_cast<int>(PyLong_AsLong(val)));
-    else if (k == "axisStartPct")      s.setAxisStartPct(PyFloat_AsDouble(val));
-    else if (k == "axisLengthPct")     s.setAxisLengthPct(PyFloat_AsDouble(val));
-    else if (k == "axisColorX")        s.setAxisColorX(PyLong_AsUnsignedLong(val));
-    else if (k == "axisColorY")        s.setAxisColorY(PyLong_AsUnsignedLong(val));
-    else if (k == "activeFieldColor")  s.setActiveFieldColor(PyLong_AsUnsignedLong(val));
-    else if (k == "fillTransparency")  s.setFillTransparency(PyFloat_AsDouble(val));
-    else if (k == "alwaysShowCompass") s.setAlwaysShowCompass(PyObject_IsTrue(val) == 1);
-    else if (k == "compassAnimation")  s.setCompassAnimation(PyObject_IsTrue(val) == 1);
-    else if (k == "liveLineEnabled")   s.setLiveLineEnabled(PyObject_IsTrue(val) == 1);
-    else if (k == "liveLineStyle")     s.setLiveLineStyle(static_cast<int>(PyLong_AsLong(val)));
-    else if (k == "compassPathEnabled") s.setCompassPathEnabled(PyObject_IsTrue(val) != 0);
-    else if (k == "compassPathStyle")   s.setCompassPathStyle(static_cast<int>(PyLong_AsLong(val)));
-    else if (k == "compassPathColor")   s.setCompassPathColor(
-                                            static_cast<unsigned long>(PyLong_AsUnsignedLong(val)));
-    else if (k == "liveLineColor")     s.setLiveLineColor(PyLong_AsUnsignedLong(val));
-    else if (k == "useDistanceIndexing") s.setUseDistanceIndexing(PyObject_IsTrue(val) == 1);
-    else if (k == "useAxesIndexing")     s.setUseAxesIndexing(PyObject_IsTrue(val) == 1);
-    else if (k == "indexingTolerance")   s.setIndexingTolerance(static_cast<int>(PyLong_AsLong(val)));
-    else if (k == "liveLineTransparency") s.setLiveLineTransparency(PyFloat_AsDouble(val));
-    else if (k == "indexingAxisWeight")  s.setIndexingAxisWeight(static_cast<int>(PyLong_AsLong(val)));
-    else if (k == "indexingAxisTransparency") s.setIndexingAxisTransparency(PyFloat_AsDouble(val));
-    else if (k == "useSnapping")       s.setUseSnapping(PyObject_IsTrue(val) == 1);
-    else if (k == "smartNegativeDirection") s.setSmartNegativeDirection(PyObject_IsTrue(val) == 1);
-    else if (k == "focusAdvanceOnMove") s.setFocusAdvanceOnMove(PyObject_IsTrue(val) == 1);
-    else if (k == "compassFollowDirection") s.setCompassFollowDirection(static_cast<int>(PyLong_AsLong(val)));
-    else if (k == "compassRotateAnimation") s.setCompassRotateAnimation(PyFloat_AsDouble(val));
-    else {
+    const SettingEntry* entry = nullptr;
+    for (const SettingEntry& row : settingTable()) {
+        if (k == row.name) { entry = &row; break; }
+    }
+    if (!entry) {
         PyErr_Format(PyExc_KeyError, "unknown AxisFlow setting: %s", k.c_str());
         return nullptr;
     }
 
-    if (PyErr_Occurred())   // a bad value type surfaced from PyLong/PyFloat
-        return nullptr;
+    SettingValue value;
+    if (!convertSettingValue(val, entry->kind, value))
+        return nullptr;      // TypeError already set, nothing was written
+
+    entry->apply(AxisFlowSettings::instance(), value);
     Py_RETURN_NONE;
 }
 
@@ -895,7 +1023,10 @@ PyMethodDef AxisFlowMethods[] = {
     {"setHotkey",      axisflow_setHotkey,      METH_VARARGS,
      "setHotkey(qtKeyCode, 'toggleactive'|'togglemode'|'smartlock'|'lockx'|'locky'|'lockz'|'lockd'"
      "|'setorigin'|'rotatetop'|'rotatefront'|'rotateside'|'rotatebyview'|'rotatecycle'"
-     "|'clearlocks'|'cancelentry'|'cancelcommand'|'finishline'|'confirmpoint'|'none'[, persist=True])."},
+     "|'clearlocks'|'cancelentry'|'cancelcommand'|'finishline'|'confirmpoint'|'none'[, persist=True]).\n"
+     "  The action name is case-insensitive, as in setHotkeys(). 'none' or an\n"
+     "  empty name unbinds the key; any other unknown name raises ValueError and\n"
+     "  leaves the key map untouched."},
     {"confirm",        axisflow_confirm,        METH_VARARGS,
      "confirm(point). Commit a point as the new compass origin."},
     {"getCursorPixel", axisflow_getCursorPixel, METH_NOARGS,

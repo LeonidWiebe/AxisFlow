@@ -1,11 +1,18 @@
-cmake_minimum_required(VERSION 3.14)
-project(AxisFlow VERSION 0.2.1 LANGUAGES CXX)
+cmake_minimum_required(VERSION 3.18)
+project(AxisFlow VERSION 0.3.0 LANGUAGES CXX)
+
+if(MSVC AND NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+    message(FATAL_ERROR
+        "AxisFlow's Windows SDK requires x64; compiler targets ${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}")
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # ===========================================================================
-# PATHS — всё найдено автоматически, менять не нужно
+# PATHS — defaults for this machine; override from the command line, e.g.
+#   cmake -B build -DPIXI_ENV=D:/fc/.pixi/envs/default/Library
+# (each is a CACHE variable, so a stale value survives; delete build\ to reset)
 # ===========================================================================
 set(PIXI_ENV      "C:/projects/FreeCAD111/.pixi/envs/default/Library"
     CACHE PATH "pixi environment Library dir")
@@ -27,10 +34,21 @@ find_package(Qt6 REQUIRED COMPONENTS Core Widgets OpenGL)
 find_package(OpenGL REQUIRED)
 
 # ---------------------------------------------------------------------------
-# Coin4
+# Coin4: FreeCAD 26.3 builds Coin alongside FreeCAD. The 1.1 SDK uses
+# the external Coin package in pixi.
 # ---------------------------------------------------------------------------
-set(COIN4_INCLUDE_DIR "${PIXI_ENV}/include")
-set(COIN4_LIB         "${PIXI_ENV}/lib/Coin4.lib")
+set(COIN4_INCLUDE_DIRS "${PIXI_ENV}/include")
+set(COIN4_LIB          "${PIXI_ENV}/lib/Coin4.lib")
+if(EXISTS "${FREECAD_BUILD}/src/3rdParty/coin/include/Inventor/C/basic.h")
+    set(COIN4_INCLUDE_DIRS
+        "${FREECAD_BUILD}/src/3rdParty/coin/include"
+        "${FREECAD_SRC}/3rdParty/coin/include"
+    )
+    set(COIN4_LIB "${FREECAD_BUILD}/lib/Coin4.lib")
+endif()
+if(NOT EXISTS "${COIN4_LIB}")
+    message(FATAL_ERROR "Coin import library missing: ${COIN4_LIB}")
+endif()
 
 # ---------------------------------------------------------------------------
 # FreeCAD headers (из исходников)
@@ -53,17 +71,37 @@ set(FREECAD_INCLUDE_DIRS
     "${PIXI_ENV}/include"
     "${PIXI_ENV}/../include"
 )
+if(EXISTS "${FREECAD_SRC}/3rdParty/FastSignals/libfastsignals/include/fastsignals/signal.h")
+    # FreeCAD 26.3 exposes FastSignals in its App and Base headers.
+    list(APPEND FREECAD_INCLUDE_DIRS "${FREECAD_SRC}/3rdParty/FastSignals/libfastsignals/include")
+    set(CMAKE_CXX_STANDARD 23)
+endif()
 
 # Python headers/libs — pin to the SAME interpreter FreeCAD embeds (the pixi
 # env). Otherwise find_package may grab a system Python of a different version,
 # and the resulting .pyd will depend on the wrong pythonXX.dll → import fails
 # with "DLL load failed: module not found" (or crashes on load).
-set(PYTHON_ROOT "C:/projects/FreeCAD111/.pixi/envs/default")
+set(PYTHON_ROOT "C:/projects/FreeCAD111/.pixi/envs/default"
+    CACHE PATH "Python (and pixi env) root to build the module against")
 set(Python3_ROOT_DIR       "${PYTHON_ROOT}")
 set(Python3_FIND_STRATEGY  LOCATION)   # trust the given root, don't grab "newest"
 set(Python3_FIND_REGISTRY  NEVER)      # ignore Windows-registry Python installs
 set(Python3_FIND_VIRTUALENV FIRST)
 find_package(Python3 REQUIRED COMPONENTS Development)
+if(MSVC AND EXISTS "${FREECAD_BUILD}/CMakeCache.txt")
+    file(STRINGS "${FREECAD_BUILD}/CMakeCache.txt" _freecad_python_library
+        LIMIT_COUNT 1 REGEX "^_?Python3_LIBRARY_RELEASE:[^=]*=.*[/\\\\]python[0-9]+\\.lib$")
+    if(_freecad_python_library)
+        string(REGEX REPLACE "^[^=]*=" "" _freecad_python_library "${_freecad_python_library}")
+        get_filename_component(_freecad_python_name "${_freecad_python_library}" NAME)
+        get_filename_component(_axisflow_python_name "${Python3_LIBRARY_RELEASE}" NAME)
+        if(NOT _axisflow_python_name STREQUAL _freecad_python_name)
+            message(FATAL_ERROR
+                "Python ABI mismatch: AxisFlow selected ${Python3_LIBRARY_RELEASE}; "
+                "FreeCAD was configured with ${_freecad_python_library}")
+        endif()
+    endif()
+endif()
 message(STATUS "  Python3     : ${Python3_VERSION}")
 message(STATUS "  Python3 exe : ${Python3_EXECUTABLE}")
 message(STATUS "  Python3 inc : ${Python3_INCLUDE_DIRS}")
@@ -136,10 +174,10 @@ add_library(AxisFlow SHARED
 )
 
 target_include_directories(AxisFlow PRIVATE
+    ${COIN4_INCLUDE_DIRS}
     ${FREECAD_INCLUDE_DIRS}
-    ${COIN4_INCLUDE_DIR}
     ${Python3_INCLUDE_DIRS}
-    "C:/projects/FreeCAD111/.pixi/envs/default/Library/include/boost"
+    "${PIXI_ENV}/include/boost"
     src
 )
 
@@ -166,6 +204,7 @@ target_link_directories(AxisFlow PRIVATE
 
 target_compile_definitions(AxisFlow PRIVATE
     AXISFLOW_EXPORTS
+    QT_NO_KEYWORDS      # FastSignals uses 'slots', including in moc translation units
     WIN32_LEAN_AND_MEAN
     NOMINMAX
     _USE_MATH_DEFINES
@@ -173,7 +212,10 @@ target_compile_definitions(AxisFlow PRIVATE
 )
 
 if(MSVC)
-    # /FI forces include of PreCompiled.h before every TU including MOC-generated files
+    # PreCompiled.h is NOT force-included: every source lists it first by hand
+    # (that is the project convention), so no /FI flag belongs here. The warning
+    # numbers are the usual MSVC noise for a DLL exporting C++ types
+    # (C4251/C4275) plus the deprecated CRT calls FreeCAD's own headers use.
     target_compile_options(AxisFlow PRIVATE
         /MD /W3 /wd4251 /wd4275 /wd4996 /wd4005
     )
@@ -189,39 +231,25 @@ set_target_properties(AxisFlow PROPERTIES
 )
 
 # ---------------------------------------------------------------------------
-# Install -> FreeCAD user Mod dir
-#
-# FreeCAD 1.1 versions its user data directory: %APPDATA%/FreeCAD/v1-1/Mod,
-# not %APPDATA%/FreeCAD/Mod. Installing into the unversioned path means FreeCAD
-# never scans the module: no workbench, no InitGui.py, `import AxisFlow` fails.
-#
-# Detected from the filesystem (no Python needed -- find_package(Python3) is
-# requested with Development only, so Python3_EXECUTABLE is empty here).
-# Override explicitly with:
-#   cmake -B build -DFREECAD_MOD_DIR="D:/somewhere/Mod/AxisFlow"
-#
-# NOTE: this is a CACHE variable. After changing FreeCAD versions, delete the
-# build directory (or re-pass -DFREECAD_MOD_DIR), or the stale cached path wins.
+# Install into a version-specific FreeCAD profile. Use FREECAD_MOD_DIR for
+# a custom profile, as reported by App.getUserAppDataDir() in that FreeCAD.
 # ---------------------------------------------------------------------------
-set(FREECAD_MOD_DIR "" CACHE PATH "Target FreeCAD user Mod dir (empty = autodetect)")
+set(FREECAD_MOD_DIR "" CACHE PATH "Target AxisFlow directory (empty = versioned SDK profile)")
 
 if(NOT FREECAD_MOD_DIR)
-    set(_fc_user "$ENV{APPDATA}/FreeCAD")
-    set(_fc_base "${_fc_user}")
-
-    # Pick the highest versioned directory (v1-1, v1-2, ...) if any exist.
-    file(GLOB _fc_versioned LIST_DIRECTORIES true "${_fc_user}/v*")
-    list(SORT _fc_versioned)
-    foreach(_d IN LISTS _fc_versioned)
-        if(IS_DIRECTORY "${_d}")
-            set(_fc_base "${_d}")
+    set(_fc_major 1)
+    set(_fc_minor 1)
+    set(_fc_version_header "${FREECAD_BUILD}/src/Build/Version.h")
+    if(EXISTS "${_fc_version_header}")
+        file(READ "${_fc_version_header}" _fc_version)
+        if(_fc_version MATCHES "FCVersionMajor[ \t]+\"([0-9]+)\"")
+            set(_fc_major "${CMAKE_MATCH_1}")
         endif()
-    endforeach()
-
-    set(_fc_auto "${_fc_base}/Mod/AxisFlow")
-    file(TO_CMAKE_PATH "${_fc_auto}" _fc_auto)
-    set(FREECAD_MOD_DIR "${_fc_auto}" CACHE PATH
-        "Target FreeCAD user Mod dir (empty = autodetect)" FORCE)
+        if(_fc_version MATCHES "FCVersionMinor[ \t]+\"([0-9]+)\"")
+            set(_fc_minor "${CMAKE_MATCH_1}")
+        endif()
+    endif()
+    file(TO_CMAKE_PATH "$ENV{APPDATA}/FreeCAD/v${_fc_major}-${_fc_minor}/Mod/AxisFlow" FREECAD_MOD_DIR)
 endif()
 
 install(TARGETS AxisFlow
@@ -249,6 +277,7 @@ message(STATUS "=== AxisFlow build config ===")
 message(STATUS "  Qt6 dir     : ${Qt6_DIR}")
 message(STATUS "  OpenGL lib  : ${OPENGL_gl_LIBRARY}")
 message(STATUS "  Coin4 lib   : ${COIN4_LIB}")
+message(STATUS "  Coin4 inc   : ${COIN4_INCLUDE_DIRS}")
 message(STATUS "  FreeCAD src : ${FREECAD_SRC}")
 message(STATUS "  FreeCAD libs: ${FREECAD_LIBRARIES}")
 message(STATUS "  Install to  : ${FREECAD_MOD_DIR}")

@@ -22,7 +22,9 @@
 // Qt — comes AFTER Python to avoid keyword conflicts
 // Qt6 disables keywords (signals/slots/emit) when QT_NO_KEYWORDS is set
 // We use Q_SIGNALS / Q_SLOTS / Q_EMIT instead
-#define QT_NO_KEYWORDS
+#ifndef QT_NO_KEYWORDS
+# define QT_NO_KEYWORDS
+#endif
 #include <QtCore/QObject>
 #include <QtCore/QString>
 #include <QtWidgets/QWidget>

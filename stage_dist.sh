@@ -51,10 +51,10 @@ install -m 0644 hotkeys.ini           "dist/${APPNAME}/"
 [ -f README.md ]    && install -m 0644 README.md    "dist/${APPNAME}/"
 [ -f man/CHANGELOG.md ] && install -m 0644 man/CHANGELOG.md "dist/${APPNAME}/"
 [ -f LICENSE ]      && install -m 0644 LICENSE      "dist/${APPNAME}/"
-# The directory is canonically "Resources" (capital R) -- CMake, InitGui.py,
-# package.xml and the NSIS script all spell it that way. It used to exist as
-# lowercase "resources" on disk, which only worked because Windows filesystems
-# are case-insensitive; the fallback that papered over it here is gone.
+# The directory is canonically "Resources" (capital R) in git as well as on
+# disk: CMake, InitGui.py, package.xml and the NSIS script all spell it that
+# way, and a case-insensitive filesystem must not be the only thing making
+# that work.
 cp -r Resources/. "dist/${APPNAME}/Resources/"
 mkdir -p "dist/${APPNAME}/translations"
 cp translations/*.qm "dist/${APPNAME}/translations/" 2>/dev/null || true

@@ -125,7 +125,6 @@ private Q_SLOTS:
 private:
     void buildUi();
     void wireToService();
-    double parseField(QLineEdit* edit) const;
     /** Parse text with units ("1500", "1,5 m", "2 ft"); NaN if unparsable. */
     static double parseQuantity(const QString& text);
     /** Push a field's text to the service as a keyboard override. */

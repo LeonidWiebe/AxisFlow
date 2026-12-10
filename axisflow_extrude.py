@@ -4,9 +4,9 @@
 WHAT IT DOES
     Pick a wire, and the compass stands up along that wire's normal: its X axis
     becomes the extrusion direction. Drag, and the surface grows live; click, or
-    type "X 150 Enter", and it is built. Because the compass X IS the sweep,
-    the height is a number you type rather than a distance you hunt for with the
-    mouse -- which is the whole reason the command exists.
+    type "X 150" and press P, and it is built. Because the compass X IS the
+    sweep, the height is a number you type rather than a distance you hunt for
+    with the mouse -- which is the whole reason the command exists.
 
     Like the line demo and the transform tools, this is an ordinary consumer of
     AxisFlow.getPoint(). The core supplies points and constraints and creates
@@ -383,6 +383,13 @@ class Extrude(TransformTool):
         self._normal = None
         self._base = None
         self._gate = None
+        # The compass orientation before the command aimed it along the wire's
+        # normal. Extrude is the only consumer that re-aims the compass itself,
+        # and the solver lives in a singleton, so without putting it back every
+        # LATER command -- the line demo, another transform -- would start in
+        # the last wire's frame. Move and Copy never touch the plane, so there
+        # is nothing to restore there.
+        self._plane_before = None
 
     # -- lifecycle ---------------------------------------------------------
     def start(self):
@@ -422,6 +429,12 @@ class Extrude(TransformTool):
         self._base = _anchor(shape, self.pick_point)
 
         try:
+            # Remember the frame the user was in, so Escape, a committed sweep
+            # and a refusal all leave it exactly as they found it.
+            info = AF.getCompassInfo()
+            self._plane_before = (tuple(info["planeU"]),
+                                  tuple(info["planeV"]),
+                                  tuple(info["planeN"]))
             AF.alignCompassX(self._normal)
             AF.setBasePoint(self._base)
         except Exception as exc:
@@ -444,6 +457,20 @@ class Extrude(TransformTool):
 
     def on_end(self):
         self._remove_gate()
+        self._restore_plane()
+
+    def _restore_plane(self):
+        """Put the compass orientation back where the command found it."""
+        plane = self._plane_before
+        self._plane_before = None
+        if plane is None:
+            return
+        try:
+            AF.setPlane(plane[0], plane[1], plane[2])
+        except Exception as exc:                      # pragma: no cover
+            App.Console.PrintLog(
+                "axisflow_extrude: could not restore the compass plane ({0})\n"
+                .format(exc))
 
     # -- selection gate ----------------------------------------------------
     def _install_gate(self):

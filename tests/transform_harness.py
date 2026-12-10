@@ -162,9 +162,29 @@ sys.modules["PySide.QtGui"] = QtGui
 sys.modules["PySide.QtWidgets"] = QtWidgets
 
 AF = types.ModuleType("AxisFlow")
-AF.getPoint = lambda **k: None
-AF.endSession = lambda: None
-AF.setBasePoint = lambda v: None
+# Session state, strict like the real module: setBasePoint() without a live
+# session raises RuntimeError there (axisflow_setBasePoint checks g_session),
+# so a stub that accepted it quietly would let a tool believe it had parked the
+# compass when the call had actually failed.
+SESSION = {"active": False}
+
+
+def _af_get_point(**k):
+    SESSION["active"] = True
+
+
+def _af_end_session():
+    SESSION["active"] = False
+
+
+def _af_set_base_point(v):
+    if not SESSION["active"]:
+        raise RuntimeError("AxisFlow.setBasePoint: no active session")
+
+
+AF.getPoint = _af_get_point
+AF.endSession = _af_end_session
+AF.setBasePoint = _af_set_base_point
 AF.getCursorPixel = lambda: (100, 100)
 # The compass-visibility flag. Deliberately NOT modelled as activate/deactivate:
 # the whole point of setCompassVisible is that it is display state only, and an
@@ -219,6 +239,7 @@ def fresh():
     CURSOR["set"] = CURSOR["unset"] = 0
     COMPASS["visible"] = True
     COMPASS["calls"][:] = []
+    SESSION["active"] = False
 
 
 # -- with a selection ------------------------------------------------------
@@ -309,8 +330,12 @@ Selection.selected = [OBJECTS["Box"]]
 t = T.Move()
 t.start()
 ends = []
+_orig_end = AF.endSession
 AF.endSession = lambda: ends.append(1)
-t._end(); t._end(); t._end()
+try:
+    t._end(); t._end(); t._end()
+finally:
+    AF.endSession = _orig_end
 assert len(ends) == 1, ends
 print("идемпотентность завершения: ОК")
 
@@ -376,5 +401,47 @@ t._end()
 t._end()
 assert CURSOR["unset"] == 1, CURSOR
 print("идемпотентность выхода из режима выбора: ОК")
+
+# -- the session is open before the objects are inspected ------------------
+# A subclass that aims the compass from the selection (Extrude) needs a live
+# session; opening it after on_objects_ready() made every such run refuse.
+fresh()
+Selection.selected = [OBJECTS["Box"]]
+seen = []
+
+
+class _Needy(T.Move):
+    def on_objects_ready(self):
+        seen.append(SESSION["active"])
+        return True
+
+
+t = _Needy()
+assert t.start()
+assert seen == [True], "on_objects_ready увидел закрытую сессию: %r" % (seen,)
+print("сессия открыта до on_objects_ready: ОК")
+t._end()
+
+# and a refusal closes it again, the same way a refusal after a click does
+fresh()
+Selection.selected = [OBJECTS["Box"]]
+refused = []
+
+
+class _Refuser(T.Move):
+    def on_objects_ready(self):
+        return False
+
+    def on_end(self):
+        refused.append(True)
+
+
+t = _Refuser()
+assert not t.start(), "отказ подкласса не вернул False"
+assert SESSION["active"] is False, "сессия осталась открытой после отказа"
+assert refused == [True], "on_end не позван на отказе"
+assert t._ended, "команда не помечена завершённой"
+assert not COMMANDS and not PENDING, "отказ всё-таки что-то закоммитил"
+print("отказ подкласса закрывает сессию и снимает всё за собой: ОК")
 
 print("\nвсе проверки пройдены")

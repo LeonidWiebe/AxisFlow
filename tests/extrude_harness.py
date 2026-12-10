@@ -368,12 +368,83 @@ sys.modules["pivy"] = _pivy
 sys.modules["pivy.coin"] = coin
 
 AIMED = []
+# Session state, strict like the real module: setBasePoint() without a live
+# session raises RuntimeError there (axisflow_setBasePoint checks g_session).
+# alignCompassX takes no session in C++ (it only touches the solver), so it
+# stays unconditional here.
+SESSION = {"active": False}
+
+
+def _af_get_point(**k):
+    SESSION["active"] = True
+
+
+def _af_end_session():
+    SESSION["active"] = False
+
+
+def _af_set_base_point(v):
+    if not SESSION["active"]:
+        raise RuntimeError("AxisFlow.setBasePoint: no active session")
+    AIMED.append(("base", V(v)))
+
+
 AF = types.ModuleType("AxisFlow")
-AF.getPoint = lambda **k: None
-AF.endSession = lambda: None
-AF.setBasePoint = lambda v: AIMED.append(("base", V(v)))
-AF.alignCompassX = lambda v: AIMED.append(("aim", V(v)))
+AF.getPoint = _af_get_point
+AF.endSession = _af_end_session
+AF.setBasePoint = _af_set_base_point
 AF.getCursorPixel = lambda: (100, 100)
+# The compass frame, as the real module keeps it: alignCompassX re-aims it and
+# setPlane puts it back, so the harness can check that a command leaves the
+# orientation exactly as it found it.
+PLANE = {"u": (1.0, 0.0, 0.0), "v": (0.0, 1.0, 0.0), "n": (0.0, 0.0, 1.0)}
+
+
+def _af_get_compass_info():
+    return {"planeU": PLANE["u"], "planeV": PLANE["v"], "planeN": PLANE["n"],
+            "active": SESSION["active"]}
+
+
+def _vec3(v):
+    """Accept a V, a plain sequence or three floats."""
+    if isinstance(v, (tuple, list)):
+        return tuple(float(c) for c in v)
+    return tuple(V(v))
+
+
+def _af_set_plane(u, v, n):
+    PLANE["u"], PLANE["v"], PLANE["n"] = _vec3(u), _vec3(v), _vec3(n)
+
+
+def _cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0])
+
+
+def _unit(v):
+    n = math.sqrt(sum(c * c for c in v))
+    return tuple(c / n for c in v) if n else (0.0, 0.0, 0.0)
+
+
+def _af_align_compass_x(d):
+    """Same frame the solver builds: u along d, v = up x u, n = u x v."""
+    AIMED.append(("aim", V(d)))
+    x = _unit(tuple(V(d)))
+    up = (0.0, 0.0, 1.0)
+    if abs(sum(a * b for a, b in zip(x, up))) > 0.99:
+        up = (0.0, 1.0, 0.0)                       # a wire normal along world Z
+    y = _unit(_cross(up, x))
+    z = _unit(_cross(x, y))
+    PLANE["u"], PLANE["v"], PLANE["n"] = x, y, z
+
+
+AF.getCompassInfo = _af_get_compass_info
+AF.setPlane = _af_set_plane
+# alignCompassX takes no session in C++ (it only touches the solver), so it is
+# unconditional here; it also moves the stub frame the way the solver would.
+AF.alignCompassX = _af_align_compass_x
+sys.modules["AxisFlow"] = AF
 # The compass-visibility flag. Deliberately NOT modelled as activate/deactivate:
 # the whole point of setCompassVisible is that it is display state only, and an
 # earlier attempt built on deactivate() failed because AxisFlowTool::activate()
@@ -425,6 +496,8 @@ def fresh():
     App.ActiveDocument = DOC
     SG.children[:] = []
     SG.refs = 0
+    SESSION["active"] = False
+    PLANE["u"], PLANE["v"], PLANE["n"] = (1., 0., 0.), (0., 1., 0.), (0., 0., 1.)
 
 
 def vec_eq(v, x, y, z, eps=1e-9):
@@ -522,6 +595,30 @@ assert vec_eq(AIMED[0][1], 0, 0, 1), AIMED[0]
 assert vec_eq(AIMED[1][1], 0, 0, 0), AIMED[1]     # first vertex of the wire
 print("компас наведён по нормали, якорь на первой вершине: ОК")
 t._end()
+
+
+# ---------------------------------------------------------------------------
+# preselection: the session must be open before the wire is inspected
+# ---------------------------------------------------------------------------
+
+fresh()
+Selection.selected = [OBJECTS["Wire"]]
+t = E.Extrude()
+assert t.start(), "предвыбранная плоская проволока отвергнута"
+assert SESSION["active"] is True, "сессия не открыта"
+base = [v for k, v in AIMED if k == "base"]
+assert len(base) == 1 and vec_eq(base[0], 0, 0, 0), AIMED
+print("предвыбор плоской проволоки: старт, сессия и базовая точка: ОК")
+t._end()
+
+fresh()
+Selection.selected = [OBJECTS["Skew"]]
+t = E.Extrude()
+assert not t.start(), "предвыбранная неплоская проволока принята"
+assert SESSION["active"] is False, "сессия осталась открытой после отказа"
+assert Selection.gate is None, "фильтр остался висеть после отказа"
+assert not AIMED, "отказ всё-таки навёл компас: %r" % (AIMED,)
+print("предвыбор неплоской проволоки: отказ закрывает сессию и снимает фильтр: ОК")
 
 
 # ---------------------------------------------------------------------------
@@ -743,5 +840,64 @@ m._on_finish()
 assert not m._ended, "Escape завершил Move, хотя должен был начать заново"
 assert m.points == []
 print("у Move Escape по-прежнему значит «начать заново»: ОК")
+
+
+# ---------------------------------------------------------------------------
+# the compass orientation does not leak into the next command
+# ---------------------------------------------------------------------------
+# Extrude is the only consumer that re-aims the compass itself, and the solver
+# is a singleton: without restoring the frame every later command started in the
+# last wire's frame.
+
+def plane_eq(u, v, n):
+    return (vec_eq(V(*PLANE["u"]), *u) and vec_eq(V(*PLANE["v"]), *v)
+            and vec_eq(V(*PLANE["n"]), *n))
+
+
+# a committed sweep
+fresh()
+PLANE["u"], PLANE["v"], PLANE["n"] = (0., 1., 0.), (-1., 0., 0.), (0., 0., 1.)
+Selection.selected = [OBJECTS["Wire"]]
+t = E.Extrude()
+assert t.start()
+assert not plane_eq((0., 1., 0.), (-1., 0., 0.), (0., 0., 1.)), \
+    "компас не наведён по нормали"
+t._on_point(V(0, 0, 40), True)
+run_pending()
+assert COMMANDS, "коммит не произошёл"
+assert plane_eq((0., 1., 0.), (-1., 0., 0.), (0., 0., 1.)), PLANE
+print("после коммита ориентация компаса восстановлена: ОК")
+
+# a cancelled sweep
+fresh()
+PLANE["u"], PLANE["v"], PLANE["n"] = (0., 1., 0.), (-1., 0., 0.), (0., 0., 1.)
+Selection.selected = [OBJECTS["Wire"]]
+t = E.Extrude()
+assert t.start()
+t._on_finish()
+assert t._ended
+assert plane_eq((0., 1., 0.), (-1., 0., 0.), (0., 0., 1.)), PLANE
+print("после Escape ориентация компаса восстановлена: ОК")
+
+# a refused selection never had a frame worth keeping, but must not leak one
+fresh()
+PLANE["u"], PLANE["v"], PLANE["n"] = (0., 1., 0.), (-1., 0., 0.), (0., 0., 1.)
+Selection.selected = [OBJECTS["Skew"]]
+t = E.Extrude()
+assert not t.start()
+assert plane_eq((0., 1., 0.), (-1., 0., 0.), (0., 0., 1.)), PLANE
+print("после отказа ориентация компаса не изменилась: ОК")
+
+# Move/Copy do not touch the plane at all
+fresh()
+PLANE["u"], PLANE["v"], PLANE["n"] = (0., 1., 0.), (-1., 0., 0.), (0., 0., 1.)
+Selection.selected = [OBJECTS["Wire"]]
+m = T.Move()
+assert m.start()
+m._on_point(V(0, 0, 0), True)
+m._on_point(V(5, 0, 0), True)
+run_pending()
+assert plane_eq((0., 1., 0.), (-1., 0., 0.), (0., 0., 1.)), PLANE
+print("Move плоскость не трогает: ОК")
 
 print("\nвсе проверки пройдены")

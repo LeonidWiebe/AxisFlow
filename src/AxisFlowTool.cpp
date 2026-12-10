@@ -65,6 +65,31 @@ void AxisFlowTool::activate(bool withPositionSource)
 {
     if (_active) return;
 
+    // Validate the view BEFORE anything is claimed or connected. Both early
+    // exits below used to run after the service signals were connected, with
+    // _active already true: they left this tool listening while it was not
+    // active, and the next activate() connected every slot a second time.
+    //
+    // The view can already be gone: the tool may have been parked while its
+    // document was closed. Without a view there is no scenegraph to hang the
+    // compass on, so there is nothing to activate.
+    if (!_view) {
+        Base::Console().warning("AxisFlow: the 3D view is gone; not activating.\n");
+        return;
+    }
+
+    // A surviving QPointer only proves the QObject is alive, not that its Coin
+    // side still is: during teardown the view outlives its viewer for a moment.
+    // The camera helpers below already checked this; do it here too rather than
+    // leave one path in the file able to dereference null.
+    Gui::View3DInventorViewer* viewer = _view->getViewer();
+    SoSeparator* root = viewer ? static_cast<SoSeparator*>(viewer->getSceneGraph())
+                              : nullptr;
+    if (!root) {
+        Base::Console().warning("AxisFlow: the 3D viewer is gone; not activating.\n");
+        return;
+    }
+
     // One session at a time, whoever owns it: the palette command and the
     // Python API (getPoint) each hold a tool of their own. Standing the other
     // one down FIRST matters -- its deactivate() clears s_current, so claiming
@@ -76,8 +101,10 @@ void AxisFlowTool::activate(bool withPositionSource)
     s_current = this;
     _hasPositionSource = withPositionSource;
 
-    // Listen to the service only while active. The guard above rules out a
-    // double-connect, and deactivate() tears these down again.
+    // Listen to the service only while active. Nothing above can fail any more,
+    // so every connection made here is matched by deactivate()'s disconnect --
+    // and because _active is only ever true between the two, a second
+    // activate() cannot reach this point with the previous connections intact.
     AxisFlowService& svc = AxisFlowService::instance();
     connect(&svc, &AxisFlowService::cursorMoved,      this, &AxisFlowTool::onCursorMoved);
     connect(&svc, &AxisFlowService::stateChanged,     this, &AxisFlowTool::onServiceStateChanged);
@@ -91,32 +118,6 @@ void AxisFlowTool::activate(bool withPositionSource)
     connect(&AxisFlowSettings::instance(), &AxisFlowSettings::changed,
             this, &AxisFlowTool::onSettingsChanged);
 
-    // The view can already be gone: the tool may have been parked while its
-    // document was closed. Without a view there is no scenegraph to hang the
-    // compass on, so there is nothing to activate.
-    if (!_view) {
-        _active = false;
-        if (s_current == this)
-            s_current = nullptr;
-        Base::Console().warning("AxisFlow: the 3D view is gone; not activating.\n");
-        return;
-    }
-
-    // A surviving QPointer only proves the QObject is alive, not that its Coin
-    // side still is: during teardown the view outlives its viewer for a moment.
-    // The camera helpers below already checked this; do it here too rather than
-    // leave one path in the file able to dereference null.
-    Gui::View3DInventorViewer* viewer = _view->getViewer();
-    SoSeparator* root = viewer ? static_cast<SoSeparator*>(viewer->getSceneGraph())
-                              : nullptr;
-    if (!root) {
-        _active = false;
-        if (s_current == this)
-            s_current = nullptr;
-        Base::Console().warning("AxisFlow: the 3D viewer is gone; not activating.\n");
-        return;
-    }
-
     if (withPositionSource) {
         // Own tool: AxisFlow owns the keyboard and the constraint. A previous
         // adapter session may have left constraining off.
@@ -127,7 +128,10 @@ void AxisFlowTool::activate(bool withPositionSource)
         root->insertChild(_eventCB, 0);
     }
 
-    root->addChild(_compass->getRootNode());
+    // A deferred teardown may still be holding this very node in the graph (see
+    // deactivate()); adding it twice would draw the compass twice.
+    if (root->findChild(_compass->getRootNode()) < 0)
+        root->addChild(_compass->getRootNode());
     applyModeToUi();
 
     // Shared, autonomous panel.
@@ -150,6 +154,11 @@ void AxisFlowTool::activate(bool withPositionSource)
     // Pull indexing enable flags + tolerance from settings into the solver.
     AxisFlowService::instance().applyIndexingSettings();
 
+    // Re-resolve the snapping bridge for this session: Draft may not have been
+    // loaded when the previous one started, and a cached failure would keep
+    // object snapping dead for the rest of the process.
+    resetSnapBridge();
+
     // First paint: orient to the working plane, size to the pixel setting and
     // apply "always show compass" before anything moves.
     syncCompassPlane();
@@ -168,19 +177,19 @@ void AxisFlowTool::activate(bool withPositionSource)
 
 void AxisFlowTool::deactivate()
 {
-    // Called from inside the Coin callback (a consumer ending the session from
-    // its move/point handler)? Then the node we are about to unref is the one
-    // being dispatched. Record it and let handleCoinEvent run the teardown
-    // once Coin is done with the node.
-    if (_inCoinCallback) {
-        _deactivateDeferred = true;
-        return;
-    }
-
     if (!_active) return;
     if (s_current == this)
         s_current = nullptr;
     _active = false;
+
+    // Everything except the scene-graph bookkeeping happens NOW, even when
+    // this call comes from inside a Coin callback. The service, the panel and
+    // the singletons are shared between sessions, so finishing the teardown
+    // later would let a NEW session -- started in the same callback, right
+    // after this one stepped down -- be switched off by the tail of the OLD
+    // teardown. That is what a consumer ending its session and immediately
+    // calling getPoint() again used to hit, and it is why activate() can now
+    // rely on a full teardown before it configures anything.
 
     // Stop listening immediately. With deferred destruction this object may
     // outlive the current teardown; it must not react to the service signals
@@ -211,29 +220,71 @@ void AxisFlowTool::deactivate()
         _keyFilter = nullptr;
     }
 
-    // Scenegraph teardown only makes sense while the view is alive. When the
-    // document was closed the viewer, its scenegraph and our nodes in it are
-    // already gone -- touching them here was the crash. The Coin callback still
-    // has to be unref'd: we own that reference regardless of the view.
-    if (_view) {
-        // Same reasoning as in activate(): an alive view may already have lost
-        // its viewer, and this is the teardown path, i.e. exactly where that
-        // happens. A null root simply means the graph took our nodes with it.
-        Gui::View3DInventorViewer* viewer = _view->getViewer();
-        SoSeparator* root = viewer ? static_cast<SoSeparator*>(viewer->getSceneGraph())
-                                  : nullptr;
-        if (root) {
-            if (_eventCB)
-                root->removeChild(_eventCB);
-            root->removeChild(_compass->getRootNode());
-        }
+    // Scenegraph teardown. The Coin callback and the compass are SIBLINGS in
+    // the view's root separator, and Coin dispatches an event by walking that
+    // list by index: removing an entry in the middle of the walk shifts the
+    // rest down and skips a sibling, and the action's own path stack keeps
+    // pointing at the removed node. So from inside a callback they are handed
+    // to the event loop instead; the tool's own reference is released here,
+    // and the scheduled cleanup holds references of its own so it does not
+    // depend on this object (or on the compass, which the destructor deletes)
+    // still being alive by then.
+    SoNode* eventCB = _eventCB;
+    _eventCB = nullptr;
+    SoNode* compassRoot = _compass ? _compass->getRootNode() : nullptr;
+
+    // Same reasoning as in activate(): an alive view may already have lost its
+    // viewer, and this is the teardown path, i.e. exactly where that happens.
+    // A null root simply means the graph took our nodes with it.
+    auto rootSeparator = [](Gui::View3DInventor* view) -> SoSeparator* {
+        if (!view)
+            return nullptr;
+        Gui::View3DInventorViewer* viewer = view->getViewer();
+        return viewer ? static_cast<SoSeparator*>(viewer->getSceneGraph())
+                      : nullptr;
+    };
+
+    if (_inCoinCallback) {
+        const QPointer<Gui::View3DInventor> view = _view;
+        // The tool's own liveness matters, but only as "is it active again by
+        // the time this runs": the compass node is REUSED across activations,
+        // so removing it blindly would strip a session that has just started.
+        const QPointer<AxisFlowTool> self = this;
+        if (eventCB)     eventCB->ref();
+        if (compassRoot) compassRoot->ref();
+        // No context object on purpose: it must run even if this tool (and its
+        // compass) is destroyed first.
+        QTimer::singleShot(0, [view, self, eventCB, compassRoot, rootSeparator] {
+            SoSeparator* root = rootSeparator(view.data());
+            removeFromRoot(root, eventCB);
+            if (!self || !self->_active)
+                removeFromRoot(root, compassRoot);
+            if (eventCB)     eventCB->unref();
+            if (compassRoot) compassRoot->unref();
+        });
     }
-    if (_eventCB) {
-        _eventCB->unref();
-        _eventCB = nullptr;
+    else {
+        SoSeparator* root = rootSeparator(_view.data());
+        removeFromRoot(root, eventCB);
+        removeFromRoot(root, compassRoot);
     }
 
+    // Our own reference to the callback goes now either way: while deferred,
+    // the scheduled cleanup holds another one.
+    if (eventCB)
+        eventCB->unref();
+
     AxisFlowPanel::instance()->hide();
+}
+
+void AxisFlowTool::removeFromRoot(SoSeparator* root, SoNode* node)
+{
+    if (!root || !node)
+        return;
+    // By node, not by index: the graph may have gained the new session's nodes
+    // in the meantime, so any remembered index would be meaningless.
+    if (root->findChild(node) >= 0)
+        root->removeChild(node);
 }
 
 // ---------------------------------------------------------------------------
@@ -247,24 +298,35 @@ void AxisFlowTool::handleCoinEvent(SoEventCallback* node)
 {
     // Everything below can call into Python -- object snapping, and
     // cursorMoved reaching the getPoint consumer -- and the consumer may end
-    // the session from there. Deactivating synchronously would destroy this
-    // very SoEventCallback mid-dispatch, so the guard defers it to the event
-    // loop instead.
+    // the session from there. deactivate() therefore leaves the two nodes it
+    // would have to remove from the graph for the event loop, while doing the
+    // rest of the teardown immediately. This flag makes sure nothing in the
+    // remainder of THIS dispatch runs against a session that is already gone.
     _inCoinCallback = true;
     handleCoinEventBody(node);
     _inCoinCallback = false;
-
-    if (_deactivateDeferred) {
-        _deactivateDeferred = false;
-        // Context object `this`: if the tool is destroyed first (endSession
-        // also calls deleteLater), Qt drops the call instead of running it on
-        // a corpse -- and the destructor deactivates anyway.
-        QTimer::singleShot(0, this, [this] { deactivate(); });
-    }
 }
 
 void AxisFlowTool::handleCoinEventBody(SoEventCallback* node)
 {
+    // The tool can be stood down while its own callback is running (a consumer
+    // ending the session from a point callback). From here on it owns nothing:
+    // the compass node is on its way out of the graph and the service belongs
+    // to whoever started next.
+    if (!_active)
+        return;
+
+    // AxisFlow can be switched OFF without tearing the session down: the power
+    // button, closeEvent and ToggleActive all just deactivate the SERVICE, and
+    // onActiveChanged hides the UI while the compass, the filter and this
+    // callback stay in place. While it is off, the mouse is FreeCAD's: no
+    // point may be confirmed, no snap queried, no cursor pushed -- and above
+    // all setHandled() must not be called, or the click never reaches FreeCAD's
+    // selection. Leaving the session standing is exactly what makes switching
+    // back on cheap, so this is a gate, not a teardown.
+    if (!AxisFlowService::instance().isActive())
+        return;
+
     const SoEvent* event = node->getEvent();
 
     if (event->isOfType(SoLocation2Event::getClassTypeId())) {
@@ -304,6 +366,17 @@ void AxisFlowTool::handleCoinEventBody(SoEventCallback* node)
         if (be->getButton() == SoMouseButtonEvent::BUTTON1 &&
             be->getState()  == SoButtonEvent::DOWN)
         {
+            // Ctrl / Shift / Alt make the click a FreeCAD gesture, not a point:
+            // the navigation styles use them to pan, zoom, spin and add to the
+            // selection, and swallowing one confirmed a point nobody asked for
+            // AND kept FreeCAD from ever seeing the gesture.
+            if (be->wasCtrlDown() || be->wasShiftDown() || be->wasAltDown())
+                return;
+            // Nothing is being collected any more (the command ended, or the
+            // consumer finished the line): there is no point to place, so leave
+            // the click to FreeCAD instead of swallowing it.
+            if (_state == InputState::Finished)
+                return;
             confirmPoint();
             node->setHandled();
         }
@@ -322,35 +395,65 @@ void AxisFlowTool::handleCoinEventBody(SoEventCallback* node)
 
 // ---------------------------------------------------------------------------
 
+// The bridge module can be missing at the moment a session starts: Draft may not
+// have been imported yet, so `axisflow_snapping` (or `Gui.Snapper` behind it)
+// is not there. Caching that failure for the rest of the process meant object
+// snapping never came back, even after Draft loaded. Retry now and then instead
+// -- the import is cheap, and the alternative is a feature that silently
+// disappears for the whole FreeCAD session.
+static constexpr int kSnapImportRetryCalls = 300;
+
+void* AxisFlowTool::s_snapFn = nullptr;
+int   AxisFlowTool::s_snapRetryIn = 0;
+
+void AxisFlowTool::resetSnapBridge()
+{
+    // Drop the cached reference properly: the function object is a new
+    // reference we took at import time. Called from activate(), which does not
+    // hold the GIL, hence the lock.
+    if (s_snapFn) {
+        Base::PyGILStateLocker lock;
+        Py_DECREF(static_cast<PyObject*>(s_snapFn));
+        s_snapFn = nullptr;
+    }
+    s_snapRetryIn = 0;          // import on the very next query
+}
+
 bool AxisFlowTool::querySnap(const SbVec2s& pixel, Base::Vector3d& out)
 {
     // The Snapper is Python, so the query goes through a one-function bridge
     // (axisflow_snapping.snap). Marshalling plain floats keeps this side free
-    // of App.Vector construction. The module object is cached: importing on
+    // of App.Vector construction. The resolved function is cached: importing on
     // every mouse move would be needlessly expensive.
     Base::PyGILStateLocker lock;
 
-    static PyObject* s_fn = nullptr;
-    static bool s_tried = false;
-    if (!s_tried) {
-        s_tried = true;
+    if (!s_snapFn && --s_snapRetryIn <= 0) {
+        s_snapRetryIn = kSnapImportRetryCalls;
         PyObject* mod = PyImport_ImportModule("axisflow_snapping");
         if (mod) {
-            s_fn = PyObject_GetAttrString(mod, "snap");   // new ref, kept
+            s_snapFn = PyObject_GetAttrString(mod, "snap");   // new ref, kept
             Py_DECREF(mod);
+            if (!s_snapFn)
+                s_snapRetryIn = kSnapImportRetryCalls;        // module without snap()
         }
         PyErr_Clear();
     }
-    if (!s_fn)
+    if (!s_snapFn)
         return false;
+
+    auto* fn = static_cast<PyObject*>(s_snapFn);
 
     // Previous point: Draft needs it for extension / parallel / perpendicular.
     const Base::Vector3d o = AxisFlowService::instance().origin();
-    // During a polyline the origin IS the previous point, which is exactly what
-    // Draft wants for extension / parallel / perpendicular snaps.
-    const bool hasOrigin = AxisFlowService::instance().isActive();
+    // ... and it wants to be TOLD whether that point is real. During a polyline
+    // the origin IS the previous point, which is what makes extension, parallel
+    // and perpendicular snaps work. In Idle -- session up, no point placed yet
+    // -- the origin is only the working-plane origin, and passing it as a
+    // reference pointed Draft at a stale segment: hasOrigin used to be
+    // isActive(), which is true the whole session long.
+    const bool hasOrigin = _hasBasePoint;
 
-    PyObject* res = PyObject_CallFunction(s_fn, "iidddi",
+    PyObject* res = PyObject_CallFunction(fn, "iidddi",
                                           int(pixel[0]), int(pixel[1]),
                                           o.x, o.y, o.z, hasOrigin ? 1 : 0);
     if (!res) {

@@ -3,9 +3,72 @@ import sys
 import FreeCAD
 import FreeCADGui
 
-_mod_dir = os.path.join(FreeCAD.getUserAppDataDir(), "Mod", "AxisFlow")
-if _mod_dir not in sys.path:
-    sys.path.insert(0, _mod_dir)
+
+def _module_dir(script):
+    """The folder this file actually lives in.
+
+    FreeCAD does NOT hand an InitGui.py its own __file__: FreeCADGuiInit.py runs
+    it as exec(compile(f.read(), path, "exec")) inside a function, so the name
+    is simply not bound in the executed namespace (checked on FreeCAD 1.1.1 --
+    globals().get("__file__") is None). A hard-coded
+    getUserAppDataDir()/Mod/AxisFlow therefore missed every install into a
+    versioned Mod (v1-1/Mod), a custom Mod or a source-build Mod tree, and the
+    icons, hotkeys.ini and translations were silently skipped.
+
+    Prefer the script selected by FreeCAD. Without its path, look for a
+    directory containing both InitGui.py and hotkeys.ini.
+    """
+    markers = ("InitGui.py", "hotkeys.ini")
+
+    def looks_like_module(path):
+        try:
+            return all(os.path.isfile(os.path.join(path, m)) for m in markers)
+        except (OSError, TypeError):
+            return False
+
+    # FreeCAD compiles InitGui.py with its path before executing it.
+    # This identifies the selected copy when several Mod roots contain AxisFlow.
+    if os.path.isabs(script) and os.path.isfile(script):
+        return os.path.dirname(os.path.normpath(script))
+
+    candidates = []
+    here = globals().get("__file__")
+    if here:
+        candidates.append(os.path.dirname(os.path.abspath(here)))
+
+    # FreeCAD.__ModDirs__ is the list FreeCADGuiInit.py scans for workbenches;
+    # it already contains the user Mod dir, the versioned one and the ones from
+    # -DFREECAD_MOD_DIR, whichever exist in this installation.
+    for mod_root in getattr(FreeCAD, "__ModDirs__", None) or []:
+        candidates.append(os.path.join(mod_root, "AxisFlow"))
+        candidates.append(mod_root)
+
+    for entry in list(sys.path):
+        if entry:
+            candidates.append(entry)
+
+    versioned_mod = os.path.join("v{}-{}".format(*FreeCAD.Version()[:2]), "Mod")
+    for base in (FreeCAD.getUserAppDataDir(), FreeCAD.getHomePath()):
+        for mod in ("Mod", versioned_mod):
+            candidates.append(os.path.join(base, mod, "AxisFlow"))
+
+    for path in candidates:
+        if path and looks_like_module(path):
+            return path
+
+    # Nothing matched: keep the historical default so the rest of the file has
+    # a path to work with, and say so instead of failing later on a missing icon
+    # folder with no explanation.
+    fallback = os.path.join(FreeCAD.getUserAppDataDir(), "Mod", "AxisFlow")
+    FreeCAD.Console.PrintLog(
+        "AxisFlow: module folder not found, assuming {0}\n".format(fallback))
+    return fallback
+
+
+_mod_dir = _module_dir(sys._getframe().f_code.co_filename)
+if _mod_dir in sys.path:
+    sys.path.remove(_mod_dir)
+sys.path.insert(0, _mod_dir)
 
 # ---------------------------------------------------------------------------
 # Make the module's dependent DLLs (Qt6, Coin4, fmt, ...) resolvable.
@@ -13,23 +76,22 @@ if _mod_dir not in sys.path:
 # Since Python 3.8, an extension module's dependent DLLs are NOT looked up on
 # PATH. Only these are searched: the .pyd's own directory, system directories,
 # already-loaded modules, and directories registered with add_dll_directory().
-# In a pixi source build the Qt6/Coin4/fmt DLLs live under Library\bin and the
-# FreeCAD DLLs under build\release\bin, so we register them explicitly.
-#
-# NOTE: these are dev-machine paths (same layout as man/BUILD_WINDOWS.md); adjust
-# if your FreeCAD/pixi lives elsewhere. Missing paths are skipped silently.
+# FreeCAD's portable build keeps the DLLs in its bin directory. The old 1.1
+# source build splits them between build/<config>/bin and its pixi environment.
+# Derive those paths from the running FreeCAD to keep unrelated SDKs out of
+# the process's DLL search.
 # ---------------------------------------------------------------------------
-_dll_dirs = [
-    r"C:\projects\FreeCAD111\.pixi\envs\default\Library\bin",
-    r"C:\projects\FreeCAD111\.pixi\envs\default",
-    r"C:\projects\FreeCAD111\build\release\bin",
-]
-for _d in _dll_dirs:
-    if os.path.isdir(_d):
-        try:
-            os.add_dll_directory(_d)
-        except (OSError, AttributeError):
-            pass
+_fc_home = os.path.normpath(FreeCAD.getHomePath())
+_fc_build = os.path.dirname(_fc_home)
+if (sys.platform == "win32" and tuple(FreeCAD.Version()[:2]) == ("1", "1")
+        and os.path.basename(_fc_build).lower() == "build"):
+    _pixi = os.path.join(os.path.dirname(_fc_build), ".pixi", "envs", "default")
+    for _d in (os.path.join(_pixi, "Library", "bin"), _pixi, os.path.join(_fc_home, "bin")):
+        if os.path.isdir(_d):
+            try:
+                os.add_dll_directory(_d)
+            except OSError:
+                pass
 
 import AxisFlow
 

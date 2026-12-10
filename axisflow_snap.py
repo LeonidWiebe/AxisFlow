@@ -250,19 +250,38 @@ def install():
         # AFTER beginSession: its first activate() pulls the stored key map from
         # the settings, which would put X/Y/Z back. Unbind once that has run.
         #
-        # AxisFlow's own layout owns X/Y/Z/Enter/Escape because in its own tools
-        # it owns the keyboard. Inside Draft those keys are Draft's: X/Y/Z are
-        # RestrictX/Y/Z (typed into the coordinate field), Enter commits the
-        # point, Escape aborts. persist=False keeps this session-scoped so the
-        # user's stored layout survives.
+        # AxisFlow's own layout owns its letters because in its own tools it owns
+        # the keyboard. Inside a Draft command those same keys are Draft's
+        # IN-COMMAND shortcuts -- the defaults come from
+        # Resources/ui/preferences-draftinterface.ui, i.e. "inCommandShortcut*":
+        #   R Relative      G Global        L Length       F MakeFace
+        #   E SelectEdge    B SubelemMode   C Copy         / Undo
+        #   W Wipe          O Close         A Exit         N Continue
+        #   ` CycleSnap     Q AddHold       U SetWP        S Snap
+        #   P IncreaseRad.  M DecreaseRad.  X/Y/Z Restrict D Recenter
+        # Every AxisFlow default that collides with that list is unbound here,
+        # with persist=False so the user's stored layout survives.
+        #
         # Qt codes: X=0x58 Y=0x59 Z=0x5A D=0x44 P=0x50 O=0x4F T=0x54 F=0x46
-        # S=0x53 V=0x56 E=0x45, Return=0x1000004, Enter=0x1000005,
-        # Escape=0x1000000. Every letter AxisFlow claims by default is unbound
-        # here: while a Draft command owns the input its own single-letter
-        # shortcuts (constraints, snaps, fill...) must keep working.
+        # S=0x53 V=0x56 E=0x45 M=0x4D, quoteleft=0x60, Return=0x1000004,
+        # Enter=0x1000005, Escape=0x1000000.
+        #
+        # T (RotateTop) and V (RotateByView) collide with nothing in that list.
+        # They are unbound anyway, as they always were: in adapter mode a bound
+        # action still fires from the global filter, and quietly re-orienting
+        # the compass in the middle of someone else's command is worse than a
+        # dead key. Space (ToggleMode) is not in Draft's list either and is
+        # left bound, also as before.
         for code in (0x58, 0x59, 0x5A, 0x44, 0x50, 0x4F, 0x54, 0x46,
-                     0x53, 0x56, 0x45, 0x1000004, 0x1000005, 0x1000000):
+                     0x53, 0x56, 0x45, 0x4D, 0x60,
+                     0x1000004, 0x1000005, 0x1000000):
             AD.setHotkey(code, "none", False)
+
+        # The rotate-about chords have to be dropped as CHORDS: "none" only
+        # removes a single-key binding {code, 0}, so R would survive as a chord
+        # prefix and swallow the next key -- Draft's Relative toggle included.
+        for action in ("RotateAboutX", "RotateAboutY", "RotateAboutZ"):
+            AD.setHotkeys(action, [], False)
     except Exception as e:
         _log("beginSession failed: {0}".format(e))
 

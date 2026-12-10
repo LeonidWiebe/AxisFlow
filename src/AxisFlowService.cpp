@@ -143,6 +143,10 @@ void AxisFlowService::activate()
     // stored key bindings on top of the built-in defaults.
     if (!_hotkeysLoaded)
         loadHotkeysFromSettings();
+    // A half-typed chord belongs to the previous run of the session; carrying
+    // it over would make the first key press after activation resolve as the
+    // second key of that chord.
+    clearPendingPrefix();
     _active = true;
     Q_EMIT activeChanged(true);
     Q_EMIT stateChanged();
@@ -154,6 +158,13 @@ void AxisFlowService::deactivate()
     // an aborted pick, say -- would leave the user with no compass and no way
     // to guess why.
     setCompassHidden(false);
+    // The waiting chord goes too, and BEFORE the early return: while AxisFlow is
+    // off only ToggleActive is handled, but the lookup still resolves {prefix,
+    // key}, so a pending R turned a single ToggleActive press into a chord that
+    // does not exist -- and the wait then swallowed it, so the very key that
+    // turns AxisFlow back on appeared dead for one press. clearPendingPrefix()
+    // emits stateChanged, which also hides the panel's chord hint.
+    clearPendingPrefix();
     if (!_active) return;
     _active = false;
     Q_EMIT activeChanged(false);
@@ -463,20 +474,29 @@ void AxisFlowService::smartLockToggle()
     if (_solver.getMode() == CompassMode::Rectangular) {
         // Constrain movement to the axis the cursor leans towards by freezing
         // the OTHER two fields at 0 (the axis line through the origin).
+        //
+        // Only FREE fields are frozen. A typed value already pins its field, and
+        // overwriting it with 0 threw away what the user had just entered -- the
+        // panel's field is a live entry, so "type X, move towards Y, press
+        // SmartLock" used to lose the X. A field frozen by a lock keeps its
+        // lock; only the free ones are added to the pair.
         if (_solver.nearestAxis() == AxisLock::X) {
-            _solver.lockValueY(0.0);
-            _solver.lockValueZ(0.0);
+            _solver.lockZeroIfFree(LockBitY);
+            _solver.lockZeroIfFree(LockBitZ);
         } else {
-            _solver.lockValueX(0.0);
-            _solver.lockValueZ(0.0);
+            _solver.lockZeroIfFree(LockBitX);
+            _solver.lockZeroIfFree(LockBitZ);
         }
     } else {
         // Polar: freeze the angle at the nearest axis direction (0/90/180/270)
-        // and Z at 0; the distance stays free along that ray.
-        double a = std::round(_solver.getAngleDeg() / 90.0) * 90.0;
-        if (a <= -180.0) a = 180.0;   // atan2 range is (-180, 180]
-        _solver.lockValueAngle(a);
-        _solver.lockValueZ(0.0);
+        // and Z at 0; the distance stays free along that ray. The angle is only
+        // frozen if the user has not typed one.
+        if (_solver.slotFree(LockBitAngle)) {
+            double a = std::round(_solver.getAngleDeg() / 90.0) * 90.0;
+            if (a <= -180.0) a = 180.0;   // atan2 range is (-180, 180]
+            _solver.lockValueAngle(a);
+        }
+        _solver.lockZeroIfFree(LockBitZ);
     }
     Q_EMIT stateChanged();
     refreshCursor();
@@ -608,6 +628,30 @@ void AxisFlowService::clearKeyValues()
 {
     _solver.clearKeyValues();
     Q_EMIT stateChanged();
+}
+
+bool AxisFlowService::hasTypedValues() const
+{
+    // Only the fields the panel currently shows count: in radial mode field 2 is
+    // Z and 0/1 are distance/angle, so a typed X left over from before a mode
+    // switch is not something the user can see or cancel.
+    const unsigned typed = _solver.typedMask();
+    if (_solver.getMode() == CompassMode::Rectangular) {
+        if (typed & LockBitX) return true;
+        if (typed & LockBitY) return true;
+    }
+    else {
+        if (typed & LockBitDist)  return true;
+        if (typed & LockBitAngle) return true;
+    }
+    return (typed & LockBitZ) != 0;
+}
+
+void AxisFlowService::clearTypedValues()
+{
+    _solver.clearTypedValues();
+    Q_EMIT stateChanged();
+    refreshCursor();
 }
 
 // ---------------------------------------------------------------------------

@@ -34,10 +34,10 @@ enum class AxisAction {
      *  knows nothing about arcs -- it just relays the keypress. */
     ToggleSegmentMode,
     ClearLocks,
-    CancelEntry,    // Escape: cancel value entry, then (next press) release locks
+    CancelEntry,    // layered cancel: typed values, then locks (unbound by default)
     CancelCommand,  // separate key: end the drawing command
     FinishLine,     // finish the current polyline but keep the session running
-    ConfirmPoint    // Enter: place the current point (commit typed coords)
+    ConfirmPoint    // P by default: place the current point (commit typed coords)
 };
 
 /**

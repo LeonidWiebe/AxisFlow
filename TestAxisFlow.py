@@ -54,6 +54,7 @@ class TestAxisFlowApi(unittest.TestCase):
         AF.resetPlane()
         AF.setMode('rect')
         for k in ('liveLineEnabled', 'liveLineStyle', 'liveLineColor', 'compassSize',
+                  'axisColorX', 'axisColorY', 'activeFieldColor',
                   'liveLineTransparency', 'useDistanceIndexing', 'useAxesIndexing',
                   'indexingTolerance', 'indexingAxisWeight', 'indexingAxisTransparency',
                   'useSnapping', 'smartNegativeDirection', 'focusAdvanceOnMove',
@@ -209,6 +210,8 @@ class TestAxisFlowApi(unittest.TestCase):
         hides the panel and, because AxisFlowTool::activate() activates the
         service itself, was undone by the next getPoint().
         """
+        if not AF.isActive():
+            self.skipTest("AxisFlow is not active (no session / no 3D view)")
         self.assertTrue(AF.isActive())
         AF.setCompassVisible(False)
         self.assertTrue(AF.isActive(), "hiding the compass deactivated AxisFlow")
@@ -218,6 +221,8 @@ class TestAxisFlowApi(unittest.TestCase):
         self.assertTrue(AF.isActive())
 
     def test_set_compass_visible_survives_a_double_call(self):
+        if not AF.isActive():
+            self.skipTest("AxisFlow is not active (no session / no 3D view)")
         for _ in range(2):
             AF.setCompassVisible(False)
         for _ in range(2):
@@ -255,6 +260,38 @@ class TestAxisFlowApi(unittest.TestCase):
         code = 0x01000037          # Qt::Key_F8
         AF.setHotkey(code, 'finishline', False)
         self.assertIn(code, AF.getSettings()['hotkeys'].get('FinishLine', []))
+
+    def test_set_hotkey_accepts_the_canonical_spelling(self):
+        """setHotkey() normalises the name like setHotkeys() does.
+
+        The map is keyed by lower-case names, so the canonical "LockX" from
+        getSettings() used to resolve to None -- which unbinds the key.
+        """
+        code = 0x0100003A          # Qt::Key_F11
+        AF.setHotkey(code, 'LockX', False)
+        try:
+            self.assertIn(code, AF.getSettings()['hotkeys'].get('LockX', []))
+        finally:
+            AF.loadHotkeysFromSettings()
+
+    def test_set_hotkey_rejects_an_unknown_action(self):
+        """A typo must not silently unbind the key."""
+        code = 0x0100003B          # Qt::Key_F12
+        AF.setHotkey(code, 'locky', False)
+        try:
+            with self.assertRaises(ValueError):
+                AF.setHotkey(code, 'NoSuchAction', False)
+            self.assertIn(code, AF.getSettings()['hotkeys'].get('LockY', []))
+        finally:
+            AF.loadHotkeysFromSettings()
+
+    def test_set_hotkey_none_unbinds(self):
+        code = 0x0100003B          # Qt::Key_F12
+        AF.setHotkey(code, 'lockz', False)
+        self.assertIn(code, AF.getSettings()['hotkeys'].get('LockZ', []))
+        AF.setHotkey(code, 'none', False)
+        self.assertNotIn(code, AF.getSettings()['hotkeys'].get('LockZ', []))
+        AF.loadHotkeysFromSettings()
 
     def test_smart_negative_setting_roundtrip(self):
         # Default is on (the AccuDraw sign-from-direction behaviour).
@@ -321,6 +358,30 @@ class TestAxisFlowApi(unittest.TestCase):
         self.assertLessEqual(int(AF.getSettings()['indexingTolerance']), 50)
         AF.setSetting('indexingTolerance', -5)
         self.assertGreaterEqual(int(AF.getSettings()['indexingTolerance']), 0)
+
+    def test_set_setting_rejects_a_value_of_the_wrong_type(self):
+        """A rejected value must not be written at all.
+
+        The setter used to run on PyLong_AsLong()'s failure value and the error
+        was only looked at afterwards, so a colour of "red" was stored as
+        0xFFFFFFFF and a size of 120.0 was clamped to the minimum and saved.
+        """
+        before = AF.getSettings()
+        # The exact exception class depends on how CPython reports the failed
+        # conversion, so accept either: the contract is "raises, and writes
+        # nothing".
+        with self.assertRaises((TypeError, ValueError)):
+            AF.setSetting('axisColorX', 'red')
+        self.assertEqual(int(AF.getSettings()['axisColorX']),
+                         int(before['axisColorX']))
+        with self.assertRaises((TypeError, ValueError)):
+            AF.setSetting('compassSize', 120.0)
+        self.assertEqual(int(AF.getSettings()['compassSize']),
+                         int(before['compassSize']))
+
+    def test_set_setting_rejects_an_unknown_name(self):
+        with self.assertRaises(KeyError):
+            AF.setSetting('noSuchOption', 1)
 
     def test_indexed_distance_api_and_state(self):
         AF.setIndexedDistance(42.0)
@@ -414,7 +475,9 @@ class TestAxisFlowApi(unittest.TestCase):
 
     def test_set_base_point_moves_the_origin(self):
         """setBasePoint moves the compass anchor without confirming a point."""
-        AF.beginSession()
+        if not AF.beginSession():
+            AF.endSession()
+            self.skipTest("no active 3D view to open a session on")
         try:
             AF.setBasePoint(_v(3, 4, 5))
             o = AF.getState()['origin']
@@ -472,6 +535,33 @@ class TestAxisFlowApi(unittest.TestCase):
             self.assertEqual(got, [[self._KEY_G, self._KEY_L]])
         finally:
             AF.setHotkeys('ClearLocks', before, False)
+
+    def test_a_chord_needs_a_live_second_key(self):
+        """A zero or negative second key is refused, and the map is untouched.
+
+        Such a binding can never be typed, and it makes the FIRST key a prefix,
+        so that key stops working on its own -- a silent way to lose a key.
+        """
+        before = self._as_list(AF.getSettings()['hotkeys'].get('ClearLocks'))
+        for bad in (0, -1, -0x1000000):
+            with self.assertRaises(ValueError):
+                AF.setHotkeys('ClearLocks', [[self._KEY_G, bad]], False)
+        self.assertEqual(self._as_list(AF.getSettings()['hotkeys'].get('ClearLocks')),
+                         before)
+
+    def test_set_compass_visible_propagates_a_failed_truth_test(self):
+        """A value whose __bool__ raises must report the error.
+
+        PyObject_IsTrue returns -1 on error, and the binding used to treat that
+        as "not true" -- so a failed conversion silently hid the compass and
+        returned success.
+        """
+        class _Angry(object):
+            def __bool__(self):
+                raise RuntimeError("no truth value for you")
+
+        with self.assertRaises(RuntimeError):
+            AF.setCompassVisible(_Angry())
 
 
 @unittest.skipIf(AF is None, "AxisFlow not importable (needs a GUI FreeCAD build)")

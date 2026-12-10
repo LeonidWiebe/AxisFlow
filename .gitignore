@@ -7,6 +7,9 @@ build/
 out/
 dist/
 
+# Agents' working files (reviews, plans, reports) -- local only, never published
+agent-work/
+
 _*.*
 *.zip
 

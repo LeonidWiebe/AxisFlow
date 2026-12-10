@@ -142,15 +142,61 @@ void AxisFlowSolver::lockValueZ(double v) { _kZ = v; _lockMask |= LockBitZ; }
 void AxisFlowSolver::lockValueDist(double v)  { _kDist  = v; _lockMask |= LockBitDist; }
 void AxisFlowSolver::lockValueAngle(double v) { _kAngle = v; _lockMask |= LockBitAngle; }
 
+bool AxisFlowSolver::slotFree(unsigned slot) const
+{
+    // "Free" means the slot holds NOTHING: no typed value and no lock. Either
+    // of them is the user's explicit instruction for that field.
+    if (slot == LockBitX)     return !hasValueX();
+    if (slot == LockBitY)     return !hasValueY();
+    if (slot == LockBitZ)     return !hasValueZ();
+    if (slot == LockBitDist)  return !hasValueDist();
+    if (slot == LockBitAngle) return !hasValueAngle();
+    return false;
+}
+
+bool AxisFlowSolver::lockZeroIfFree(unsigned slot)
+{
+    if (!slotFree(slot))
+        return false;                  // typed or locked: leave it alone
+    switch (slot) {
+    case LockBitX:     _kX = 0.0;     _lockMask |= LockBitX;     break;
+    case LockBitY:     _kY = 0.0;     _lockMask |= LockBitY;     break;
+    case LockBitZ:     _kZ = 0.0;     _lockMask |= LockBitZ;     break;
+    case LockBitDist:  _kDist = 0.0;  _lockMask |= LockBitDist;  break;
+    case LockBitAngle: _kAngle = 0.0; _lockMask |= LockBitAngle; break;
+    default: return false;
+    }
+    return true;
+}
+
 bool AxisFlowSolver::typedEntryActive() const
 {
+    return typedMask() != 0;
+}
+
+unsigned AxisFlowSolver::typedMask() const
+{
     // A slot is a typed entry when it holds a value AND its lock bit is clear.
-    if (hasValueX()     && !(_lockMask & LockBitX))     return true;
-    if (hasValueY()     && !(_lockMask & LockBitY))     return true;
-    if (hasValueZ()     && !(_lockMask & LockBitZ))     return true;
-    if (hasValueDist()  && !(_lockMask & LockBitDist))  return true;
-    if (hasValueAngle() && !(_lockMask & LockBitAngle)) return true;
-    return false;
+    // Same rule as before, reported per slot so the panel's layered cancel can
+    // drop the typed values without touching the locks.
+    unsigned m = 0;
+    if (hasValueX()     && !(_lockMask & LockBitX))     m |= LockBitX;
+    if (hasValueY()     && !(_lockMask & LockBitY))     m |= LockBitY;
+    if (hasValueZ()     && !(_lockMask & LockBitZ))     m |= LockBitZ;
+    if (hasValueDist()  && !(_lockMask & LockBitDist))  m |= LockBitDist;
+    if (hasValueAngle() && !(_lockMask & LockBitAngle)) m |= LockBitAngle;
+    return m;
+}
+
+void AxisFlowSolver::clearTypedValues()
+{
+    // Only the typed slots: a lock keeps its value, because "cancel the entry"
+    // and "release the locks" are separate layers in the panel.
+    if (hasValueX()     && !(_lockMask & LockBitX))     _kX = NaN;
+    if (hasValueY()     && !(_lockMask & LockBitY))     _kY = NaN;
+    if (hasValueZ()     && !(_lockMask & LockBitZ))     _kZ = NaN;
+    if (hasValueDist()  && !(_lockMask & LockBitDist))  _kDist = NaN;
+    if (hasValueAngle() && !(_lockMask & LockBitAngle)) _kAngle = NaN;
 }
 
 bool AxisFlowSolver::inPlaneLocked() const
@@ -209,6 +255,22 @@ Base::Vector3d AxisFlowSolver::getLocalOffset() const
 double AxisFlowSolver::getDistance() const
 {
     return getLocalOffset().Length();
+}
+
+double AxisFlowSolver::getPlaneDistance() const
+{
+    // The in-plane length, i.e. what the polar distance field MEANS. The solver
+    // builds the point from it (solvedLocalBase(): dist = hypot(lx, ly)) and a
+    // LockD freezes exactly this number, while getDistance() above returns the
+    // 3-D length and therefore includes the out-of-plane component. The two
+    // agree only while the point sits on the compass plane; a snapped point
+    // off it (or a locked Z) made the panel show a number that neither the
+    // solver nor the lock used.
+    //
+    // Measured on the SOLVED offset, like the polar branch and like the value
+    // a lock captures, so a frozen distance reads back as what it holds.
+    const Base::Vector3d l = solvedLocalBase();
+    return std::sqrt(l.x * l.x + l.y * l.y);
 }
 
 double AxisFlowSolver::getAngleDeg() const
@@ -278,6 +340,9 @@ IndexingResult AxisFlowSolver::indexing() const
         // Radial: a projection onto an axis changes both the distance and the
         // angle, so either one being fixed rules axis indexing out entirely.
         in.blockAxisIndexing = hasValueDist() || hasValueAngle();
+        // Distance indexing scales the offset to the indexed length, which
+        // rewrites the distance field; a fixed angle survives that scaling.
+        in.fixedDist = hasValueDist();
     }
     in.fixedN = hasValueZ();
     // Locks that pin the point ONTO an axis light the candidate axis: SmartLock

@@ -262,6 +262,177 @@ TEST(Solver, DistanceIndexingSurvivesLocksButNotTypedEntry)
     EXPECT_FALSE(s.indexing().distanceActive);
 }
 
+// A non-zero freeze is NOT the SmartLock case above: scaling to the indexed
+// length would move the coordinate the lock holds, so distance indexing has to
+// stand down instead of dragging the point off the locked line.
+TEST(Solver, FrozenXSurvivesDistanceIndexing)
+{
+    AxisFlowSolver s;
+    s.setUseDistanceIndexing(true);
+    s.setIndexTolerancePx(8);
+    s.setViewScale(1.0);
+    s.setIndexedDistance(50.0);
+
+    s.setRawPoint(V(50, 0.5, 0));       // length ~50.0025, within tolerance
+    s.lockValueX(50.0);
+    const IndexingResult r = s.indexing();
+    EXPECT_FALSE(r.distanceActive);
+    expectVec(s.getSolvedPoint(), 50, 0.5, 0);
+}
+
+TEST(Solver, FrozenYSurvivesDistanceIndexing)
+{
+    AxisFlowSolver s;
+    s.setUseDistanceIndexing(true);
+    s.setIndexTolerancePx(8);
+    s.setViewScale(1.0);
+    s.setIndexedDistance(50.0);
+
+    s.setRawPoint(V(0.5, 50, 0));
+    s.lockValueY(50.0);
+    EXPECT_FALSE(s.indexing().distanceActive);
+    expectVec(s.getSolvedPoint(), 0.5, 50, 0);
+}
+
+// The polar distance field shows the in-plane length, the same one a LockD
+// freezes. getDistance() includes the out-of-plane component and therefore
+// disagreed with the lock whenever the point left the compass plane (an object
+// snap off the plane, or a locked Z).
+TEST(Solver, PlaneDistanceIgnoresTheOutOfPlaneComponent)
+{
+    AxisFlowSolver s;
+    s.setRawPoint(V(3, 4, 12));          // 3-4-12: 3-D length 13, in-plane 5
+    EXPECT_NEAR(s.getDistance(), 13.0, 1e-9);
+    EXPECT_NEAR(s.getPlaneDistance(), 5.0, 1e-9);
+}
+
+TEST(Solver, PlaneDistanceIsTheLengthTheLockFreezes)
+{
+    // LockD captures the SOLVED in-plane length (AxisFlowService::setSlotLock
+    // does the same: hypot of the indexing result), and the field then shows
+    // that number because it is held. So the invariant worth pinning is that a
+    // polar solve builds the point from the in-plane length, not from the 3-D
+    // one -- with a Z above the plane the angle must stay the cursor's.
+    AxisFlowSolver s;
+    s.setMode(CompassMode::Polar);
+    s.setRawPoint(V(3, 4, 12));          // in-plane 3-4 (dist 5), 12 above it
+    const Base::Vector3d p = s.getSolvedPoint();
+    EXPECT_NEAR(std::sqrt(p.x*p.x + p.y*p.y), 5.0, 1e-9);
+    EXPECT_NEAR(p.z, 12.0, 1e-9);
+
+    s.lockValueDist(10.0);               // freeze the in-plane length
+    const Base::Vector3d q = s.getSolvedPoint();
+    EXPECT_NEAR(std::sqrt(q.x*q.x + q.y*q.y), 10.0, 1e-9);
+    EXPECT_NEAR(std::atan2(q.y, q.x), std::atan2(4.0, 3.0), 1e-9);
+    EXPECT_NEAR(q.z, 12.0, 1e-9);        // the out-of-plane part is carried over
+    // The field reads planeDistance(), which is the length the lock holds.
+    // getDistance() reports the RAW offset's 3-D length and does not follow the
+    // lock -- which is exactly why the panel must not use it.
+    EXPECT_NEAR(s.getPlaneDistance(), 10.0, 1e-9);
+    EXPECT_NEAR(s.getDistance(), 13.0, 1e-9);   // raw 3-4-12, lock not applied
+}
+
+TEST(Solver, PolarDistanceLockSurvivesDistanceIndexing)
+{
+    AxisFlowSolver s;
+    s.setMode(CompassMode::Polar);
+    s.setUseDistanceIndexing(true);
+    s.setIndexTolerancePx(8);
+    s.setViewScale(1.0);
+    s.setIndexedDistance(50.5);         // close enough to snap 50 -> 50.5
+
+    s.setRawPoint(V(50, 0.5, 0));
+    s.lockValueDist(50.0);
+    EXPECT_FALSE(s.indexing().distanceActive);
+    EXPECT_NEAR(s.getSolvedPoint().Length(), 50.0, 1e-9);
+}
+
+TEST(Solver, PolarAngleLockLeavesDistanceIndexingAlone)
+{
+    // Scaling keeps the direction, so fixing the angle costs nothing.
+    AxisFlowSolver s;
+    s.setMode(CompassMode::Polar);
+    s.setUseDistanceIndexing(true);
+    s.setIndexTolerancePx(8);
+    s.setViewScale(1.0);
+    s.setIndexedDistance(55.0);
+
+    s.setRawPoint(V(30, 40, 0));        // 3-4-5: distance 50, angle ~53 deg
+    s.lockValueAngle(0.0);              // onto the +X ray
+    EXPECT_TRUE(s.indexing().distanceActive);
+    expectVec(s.getSolvedPoint(), 55, 0, 0);
+}
+
+// ---- typed values vs locks (the panel's two cancel layers) ----------------
+
+TEST(Solver, TypedMaskReportsTypedSlotsOnly)
+{
+    AxisFlowSolver s;
+    EXPECT_EQ(s.typedMask(), 0u);
+    EXPECT_FALSE(s.typedEntryActive());
+
+    s.setValueX(150.0);                 // typed
+    s.lockValueY(0.0);                  // lock
+    EXPECT_EQ(s.typedMask(), unsigned(LockBitX));
+    EXPECT_TRUE(s.typedEntryActive());
+
+    s.setValueY(5.0);                   // typing over a lock clears its bit
+    EXPECT_TRUE((s.typedMask() & LockBitY) != 0);
+    EXPECT_TRUE((s.lockMask() & LockBitY) == 0);
+}
+
+TEST(Solver, ClearTypedValuesKeepsTheLocks)
+{
+    AxisFlowSolver s;
+    s.setValueX(150.0);                 // typed
+    s.lockValueY(0.0);                  // lock
+    s.lockValueZ(0.0);
+    s.clearTypedValues();
+
+    EXPECT_FALSE(s.hasValueX());        // the typed value is gone
+    EXPECT_TRUE(s.hasValueY());         // the locks survive
+    EXPECT_TRUE(s.hasValueZ());
+    EXPECT_TRUE((s.lockMask() & LockBitY) != 0);
+    EXPECT_TRUE((s.lockMask() & LockBitZ) != 0);
+    EXPECT_EQ(s.typedMask(), 0u);
+    // clearKeyValues() is still the "everything" version.
+    s.clearKeyValues();
+    EXPECT_FALSE(s.hasValueY());
+    EXPECT_EQ(s.lockMask(), 0u);
+}
+
+// ---- SmartLock must not overwrite what was typed ---------------------------
+// smartLockToggle() freezes the two "other" fields at 0, but only the free
+// ones: a typed value already pins its field, and overwriting it with 0 threw
+// the entry away. The decision lives here rather than in the service so it can
+// be tested without the parameter tree.
+
+TEST(Solver, LockZeroIfFreeLeavesATypedValueAlone)
+{
+    AxisFlowSolver s;
+    s.setValueX(150.0);                 // typed X
+    s.setRawPoint(V(150, 3, 0));        // cursor leaning towards X
+    EXPECT_FALSE(s.lockZeroIfFree(LockBitX));   // refused: X is taken
+    EXPECT_DOUBLE_EQ(s.getValueX(), 150.0);
+    EXPECT_TRUE((s.lockMask() & LockBitX) == 0);   // and it is still typed
+
+    EXPECT_TRUE(s.lockZeroIfFree(LockBitY));    // free: freeze it at 0
+    EXPECT_TRUE(s.lockZeroIfFree(LockBitZ));
+    expectVec(s.getSolvedPoint(), 150, 0, 0);
+}
+
+TEST(Solver, LockZeroIfFreeLeavesALockedFieldAlone)
+{
+    AxisFlowSolver s;
+    s.lockValueY(7.0);                  // a real lock, not zero
+    EXPECT_FALSE(s.lockZeroIfFree(LockBitY));
+    EXPECT_DOUBLE_EQ(s.getValueY(), 7.0);          // not overwritten with 0
+    EXPECT_TRUE((s.lockMask() & LockBitY) != 0);
+
+    EXPECT_TRUE(s.lockZeroIfFree(LockBitX));       // a free slot still freezes
+    EXPECT_DOUBLE_EQ(s.getValueX(), 0.0);
+}
+
 // ---- candidate axis under locks --------------------------------------------
 // A lock that pins the point onto an axis keeps the candidate axis visible
 // (compass feedback that the cursor is riding the axis). Lock feedback, not
@@ -442,7 +613,7 @@ TEST(Solver, RotateAboutMovesThePointWithTheFrame)
 // ---- alignCompassX --------------------------------------------------------
 // Aiming the compass X axis at a computed direction. Used by the extrude tool,
 // which stands the compass up along a wire's normal so the drag -- and the
-// typed "X 150 Enter" -- runs along the extrusion.
+// typed "X 150" followed by a click or P -- runs along the extrusion.
 
 TEST(Solver, AlignCompassXPutsUOnTheGivenDirection)
 {

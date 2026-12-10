@@ -355,7 +355,11 @@ void AxisFlowSettings::setLiveLineEnabled(bool v)
 
 void AxisFlowSettings::setLiveLineStyle(int v)
 {
-    if (v < 0 || v > 3) v = 1;
+    // Out of range clamps to the factory style, which is what the loader does
+    // with a stored value of the same kind. It used to clamp to 1 (dashed),
+    // i.e. a value nobody asked for, while the default is 0 (solid) -- so
+    // setLiveLineStyle(-1) silently turned the live line into a dashed one.
+    if (v < 0 || v > 3) v = kDefLiveLineStyle;
     if (v == _liveLineStyle) return;
     _liveLineStyle = v;
     group()->SetInt("LiveLineStyle", v);

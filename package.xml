@@ -4,9 +4,10 @@
   <description>
     Dynamic precision drawing assistant for FreeCAD: an AccuDraw-style compass
     with numeric coordinate input, axis locks, and a live guide line.
+    The binary package targets official FreeCAD 26.3 on Windows x64 with Python 3.13.
   </description>
-  <version>0.2.1</version>
-  <date>2026-07-27</date>
+  <version>0.3.0</version>
+  <date>2026-12-10</date>
   <maintainer email="[email protected]">Leonid Wiebe</maintainer>
   <license file="LICENSE">LGPL-2.1-or-later</license>
 
@@ -30,10 +31,8 @@
     </workbench>
   </content>
 
-  <!-- Compiled C++ workbench: the .pyd must match the user's FreeCAD ABI
-       (Python/Qt/Coin). Ship a matching prebuilt binary; the Addon Manager
-       does NOT compile C++ addons. -->
-  <dependencies>
-    <freecad version_gte="1.1.0"/>
-  </dependencies>
+  <!-- FreeCAD compares the fourth version component with the build revision. -->
+  <freecadmin>26.3.0.20261203</freecadmin>
+  <freecadmax>26.3.0.20261203</freecadmax>
+  <pythonmin>3.13</pythonmin>
 </package>

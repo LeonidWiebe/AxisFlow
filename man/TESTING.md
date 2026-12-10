@@ -36,14 +36,9 @@ helper `mk()`. When you add a field to that struct, add it to `mk()` too --
 otherwise the tests run on uninitialised memory and fail in ways that look like
 logic errors.
 
-Enable once by adding a single line at the end of the root `CMakeLists.txt`
-(after the `AxisFlow` target and the Qt6/Python3/FreeCAD paths):
-
-```cmake
-add_subdirectory(tests)
-```
-
-Then:
+The root `CMakeLists.txt` already ends with `add_subdirectory(tests)`; the
+suite is built only when `AXISFLOW_BUILD_TESTS` is on (the option is declared in
+`tests/CMakeLists.txt`):
 
 ```bat
 cmake -B build -G "Visual Studio 17 2022" -A x64 -DAXISFLOW_BUILD_TESTS=ON
@@ -66,8 +61,12 @@ placeholder is gone: the unified fixed-slot model made the polar tests live.
 
 `TestAxisFlow.py` exercises the public API that needs no 3-D view (solve,
 locks, overrides, plane, settings, hotkeys) plus a session-lifecycle smoke test
-that skips when there is no view. Tests are non-destructive: touched options are
-snapshotted and restored, and hotkey rebinds use `persist=False`.
+that skips when there is no view. The few API tests that need a live session
+(`setBasePoint`, `setCompassVisible`) skip as well when no session can be opened,
+so `FreeCAD --run-test TestAxisFlow` without an open document reports skips, not
+failures. Tests are non-destructive: touched options are snapshotted and
+restored, and hotkey rebinds use `persist=False` and are reverted with
+`loadHotkeysFromSettings()`.
 
 ```bat
 FreeCAD --run-test TestAxisFlow
@@ -80,8 +79,13 @@ import Test, TestAxisFlow
 Test.runTestsFromModule(TestAxisFlow)
 ```
 
-Install `TestAxisFlow.py` alongside `InitGui.py` in the Mod dir (add it to the
-CMake `install(FILES ...)` list, or copy it) so FreeCAD's discovery finds it.
+`TestAxisFlow.py` has to sit alongside `InitGui.py` in the Mod dir so FreeCAD's
+discovery finds it. `cmake --install` puts it there, but NOT from the test
+configuration that `run_tests.bat` leaves in `build\`: googletest, pulled in by
+FetchContent, brings its own install rules, which fail on
+`C:\Program Files\AxisFlow\include` and abort the install before
+`TestAxisFlow.py`. Reconfigure with `-DAXISFLOW_BUILD_TESTS=OFF` before
+installing, or copy the files by hand.
 
 ## Tier 3 -- manual checklist (interactive / rendering)
 
@@ -97,30 +101,25 @@ is possible later but is high-friction on Windows and low-ROI for now.
 
 Tests are run on your own machine (no CI service required).
 
-### Tier 1 -- one command
+### Tier 1 -- FreeCAD 26.3 SDK on Windows
 
-`run_tests.bat` (at the repo root) configures with `-DAXISFLOW_BUILD_TESTS=ON`,
-builds `AxisFlow_tests_run`, puts the pixi Python/Qt DLLs on `PATH`, and runs
-`ctest`. Double-click it, or from a shell:
-
-```bat
-run_tests.bat            REM configure + build + run
-run_tests.bat clean      REM wipe build\ first (fresh gtest + full rebuild)
-run_tests.bat nopause    REM no keypress at the end (for scripting)
-```
-
-Edit the `PIXI_ROOT` / `GENERATOR` / `CONFIG` lines at the top of the script if
-your paths differ. A green run ends with `ALL TESTS PASSED`; a failure returns a
-non-zero exit code and prints the failing tests.
-
-Equivalent manual commands:
+Use the SDK paths and `PATH` from the [Windows build guide](BUILD_WINDOWS.md).
+Keep the test build in `build/fc263-test`. CMake fetches GoogleTest during
+configuration. If you already have the pinned GoogleTest source, pass its
+directory in `-DFETCHCONTENT_SOURCE_DIR_GOOGLETEST`.
 
 ```bat
-cmake -B build -G "Visual Studio 17 2022" -A x64 -DAXISFLOW_BUILD_TESTS=ON
-cmake --build build --config RelWithDebInfo --target AxisFlow_tests_run
-set PATH=C:\projects\FreeCAD111\.pixi\envs\default\Library\bin;C:\projects\FreeCAD111\.pixi\envs\default;%PATH%
-ctest --test-dir build -C RelWithDebInfo --output-on-failure
+cmake -S . -B build/fc263-test -G "Visual Studio 17 2022" -A x64 ^
+  -DPIXI_ENV="%FC263_PIXI%/Library" -DPYTHON_ROOT="%FC263_PIXI%" ^
+  -DCMAKE_PREFIX_PATH="%FC263_PIXI%/Library" ^
+  -DFREECAD_SRC="%FC263_ROOT%/src" -DFREECAD_BUILD="%FC263_BUILD%" ^
+  -DFREECAD_MOD_DIR="%FC263_PROFILE%/Mod/AxisFlow" -DAXISFLOW_BUILD_TESTS=ON
+cmake --build build/fc263-test --config RelWithDebInfo --target AxisFlow_tests_run
+ctest --test-dir build/fc263-test -C RelWithDebInfo --output-on-failure
 ```
+
+The legacy `run_tests.bat` uses the FreeCAD 1.1 SDK paths and the `build`
+directory. Use the commands above for 26.3.
 
 ### Offline: the consumers' own harnesses
 
@@ -134,6 +133,7 @@ plain `python3`, with no FreeCAD at all:
 python3 tests/demo_arc_harness.py
 python3 tests/transform_harness.py
 python3 tests/extrude_harness.py
+python3 tests/initgui_harness.py
 ```
 
 `transform_harness.py` does the same for the Move / Copy commands: that a
@@ -176,16 +176,42 @@ Draft's `draftgeoutils` is stubbed there with the one behaviour that matters --
 straight wire. That is not a convenience: it is why the fallback exists at all,
 and a stub that invented a plane for straight wires would test the wrong thing.
 
+`initgui_harness.py` runs the real `InitGui.py` against stubbed `FreeCAD` /
+`FreeCADGui` / `AxisFlow` modules to check how the module finds its own folder.
+FreeCAD does not give an `InitGui.py` its `__file__` — `FreeCADGuiInit.py` runs
+it as `exec(compile(...))` inside a function, so the name is unbound (checked on
+1.1.1) — and the old hard-coded `getUserAppDataDir()/Mod/AxisFlow` missed every
+install into a versioned Mod, a custom Mod or a source-build Mod tree. The
+harness pins the resolution order (`__file__`, then `FreeCAD.__ModDirs__`, then
+the documented fallbacks), that a candidate must carry both `InitGui.py` and
+`hotkeys.ini`, and that a miss is logged instead of staying silent.
+
 ### Tier 2 -- by hand in a GUI FreeCAD
 
-Needs a live FreeCAD (its `.pyd` links Gui), so run it from the Python console:
+Install the workbench from the release build tree or ZIP into an isolated
+FreeCAD 26.3 profile. If using the CMake install, copy `README.md` beside
+`TestAxisFlow.py` to enable the README settings check. Start official FreeCAD
+26.3, select AxisFlow, create a document and wait for its 3D view to appear.
+Run the suite in the Python console.
 
 ```python
 import Test, TestAxisFlow
 Test.runTestsFromModule(TestAxisFlow)
 ```
 
-(Install the module first so FreeCAD finds `TestAxisFlow.py`.)
+If the visibility tests skip, open a session with `AxisFlow.beginSession()`
+and run those cases individually. Close the session after the checks.
+
+### AxisFlow 0.3.0 release checks
+
+On official FreeCAD 26.3 Windows x64, 190 C++ tests and four offline Python
+harnesses passed. All 45 Python API tests passed across the GUI run and the
+session-specific reruns. The command-line run passed 42 tests with three
+session-bound skips. Native mouse input, session teardown, and the Line, Copy,
+Extrude and Draft scenarios were also exercised. The ZIP and NSIS installer
+passed fresh-profile loading and payload verification. The NSIS checks also
+covered update, uninstall, coexistence with a FreeCAD 1.1 profile and custom
+profile installation.
 
 ### Optional: GitHub Actions
 

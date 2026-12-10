@@ -251,6 +251,11 @@ public:
      */
     void setKeyValue(int field, double value);
     void clearKeyValues();
+    /** True if a field the panel shows carries a TYPED value; a lock does not
+     *  count. This is the layered cancel's data layer. */
+    bool hasTypedValues() const;
+    /** Release the typed values only, leaving locks in place. */
+    void clearTypedValues();
     /** Release one field's override (0/1/2), leaving the others alone. */
     void clearKeyValue(int field);
     /** True if field 0/1/2 currently carries a typed override. */
@@ -317,7 +322,11 @@ public:
     unsigned       lockMask()    const { return _solver.lockMask(); }
     Base::Vector3d origin()      const { return _solver.getOrigin(); }
     Base::Vector3d localOffset() const { return _solver.getLocalOffset(); }
+    /** 3-D length from the compass origin (includes any out-of-plane part). */
     double         distance()    const { return _solver.getDistance(); }
+    /** In-plane length: what the polar distance field shows and what a LockD
+     *  freezes, so the panel and the solver cannot disagree. */
+    double         planeDistance() const { return _solver.getPlaneDistance(); }
     double         angleDeg()    const { return _solver.getAngleDeg(); }
     Base::Vector3d planeU()      const { return _solver.getPlaneU(); }
     Base::Vector3d planeV()      const { return _solver.getPlaneV(); }
@@ -345,7 +354,7 @@ Q_SIGNALS:
      *  meaning to it: the getPoint consumer decides what the mode is. The line
      *  demo switches between straight and arc segments. */
     void segmentModeRequested();
-    /** Enter/ConfirmPoint: the tool should place the current solved point. */
+    /** ConfirmPoint (P): the tool should place the current solved point. */
     void confirmRequested();
     /** RotateByView needs the camera; the view-owning tool serves it. */
     void alignToViewRequested();
