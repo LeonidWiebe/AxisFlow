@@ -20,7 +20,7 @@ Unicode true
 
 ; ---- identity (APPVERSION can be overridden: makensis /DAPPVERSION=x.y.z) ----
 !ifndef APPVERSION
-  !define APPVERSION "0.3.0"
+  !define APPVERSION "0.3.1"
 !endif
 !define APPNAME    "AxisFlow"
 !define FCTARGET   "FC26.3"

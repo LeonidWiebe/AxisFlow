@@ -1,4 +1,4 @@
-# Сборка AxisFlow 0.3.0 для FreeCAD 26.3 на Windows
+# Сборка AxisFlow 0.3 для FreeCAD 26.3 на Windows
 
 Целевая среда — официальный FreeCAD 26.3 для Windows x64, сборка `20261203`.
 В ней используются Python 3.13.18, Qt и PySide 6.11.3, Coin 4.0.10 и OCCT 8.0.2.

@@ -6,8 +6,8 @@
     with numeric coordinate input, axis locks, and a live guide line.
     The binary package targets official FreeCAD 26.3 on Windows x64 with Python 3.13.
   </description>
-  <version>0.3.0</version>
-  <date>2026-12-10</date>
+  <version>0.3.1</version>
+  <date>2026-12-15</date>
   <maintainer email="[email protected]">Leonid Wiebe</maintainer>
   <license file="LICENSE">LGPL-2.1-or-later</license>
 

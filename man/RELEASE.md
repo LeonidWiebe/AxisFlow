@@ -26,11 +26,11 @@ vice-versa. Therefore:
   (state exactly which one), and
 - **test the ZIP on a clean install** of that FreeCAD before publishing.
 
-Name releases accordingly, e.g. `AxisFlow-0.3.0-win64-FC26.3.zip`.
+Name releases accordingly, e.g. `AxisFlow-0.3.1-win64-FC26.3.zip`.
 
 ## Cutting a Windows release
 
-Build and test AxisFlow against the target FreeCAD SDK. AxisFlow 0.3.0 uses
+Build and test AxisFlow against the target FreeCAD SDK. AxisFlow 0.3.1 uses
 official FreeCAD 26.3 (build 20261203), Windows x64, and Python 3.13.
 Use the official application to verify runtime compatibility.
 [Windows build instructions](BUILD_WINDOWS.md) · [Test instructions](TESTING.md)
@@ -49,8 +49,8 @@ build_installer.bat
 
 Staging records the SHA-256 of every payload file. The ZIP and NSIS build
 verify that manifest and consume the same tree. The outputs in `dist` are
-`AxisFlow-0.3.0-win64-FC26.3.zip` and
-`AxisFlow-0.3.0-win64-FC26.3-setup.exe`. The stage's `manifest.json` is next to
+`AxisFlow-0.3.1-win64-FC26.3.zip` and
+`AxisFlow-0.3.1-win64-FC26.3-setup.exe`. The stage's `manifest.json` is next to
 its `AxisFlow` folder. Each package includes the workbench, resources,
 translations and documentation.
 
@@ -58,7 +58,7 @@ After running the package checks, write the SHA-256 file from the repository
 root in PowerShell. The module entry uses its path inside the ZIP.
 
 ```powershell
-$name = 'AxisFlow-0.3.0-win64-FC26.3'
+$name = 'AxisFlow-0.3.1-win64-FC26.3'
 $files = [ordered]@{
     'AxisFlow/AxisFlow.pyd' = "dist/$name-stage/AxisFlow/AxisFlow.pyd"
     "$name.zip" = "dist/$name.zip"
@@ -78,9 +78,9 @@ For a new release, update the version in `package.xml`, `CMakeLists.txt`,
 `installer/AxisFlow.nsi`, the README and the changelog. When changing the
 target FreeCAD, also update the package metadata, archive name and installer
 profile. Test the ZIP and installer on a clean target FreeCAD and alongside
-the previous version. Tag the tested source as `v0.3.0`, create a GitHub
+the previous version. Tag the tested source as `v0.3.1`, create a GitHub
 release for the tag, and attach the ZIP, NSIS installer and
-`AxisFlow-0.3.0-win64-FC26.3-SHA256SUMS.txt`. Verify the uploaded files
+`AxisFlow-0.3.1-win64-FC26.3-SHA256SUMS.txt`. Verify the uploaded files
 against the local hashes before publishing.
 
 ## Installing the Windows binary

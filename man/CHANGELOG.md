@@ -9,6 +9,8 @@ minor releases.
 
 ## [Unreleased]
 
+## 0.3.1
+
 ### Fixed
 - Defer camera-driven updates until Coin returns from the camera sensor.
 - Retire the previous point-input callbacks before resetting the session.

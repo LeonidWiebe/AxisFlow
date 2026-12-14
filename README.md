@@ -1,6 +1,6 @@
 # AxisFlow Workbench for FreeCAD
 
-Version 0.3.0 (alpha). The Windows x64 binary targets official FreeCAD 26.3
+Version 0.3.1 (alpha). The Windows x64 binary targets official FreeCAD 26.3
 (build 20261203) with Python 3.13, Qt 6.11 and Coin 4.0.10.
 
 **AxisFlow** is a precision drawing assistant for FreeCAD, inspired by the workflow concept of **MicroStation AccuDraw**.
@@ -323,9 +323,9 @@ that matches your FreeCAD.
 
 ### Windows
 
-1. Download `AxisFlow-0.3.0-win64-FC26.3-setup.exe` or
-   `AxisFlow-0.3.0-win64-FC26.3.zip` and the SHA-256 file from the
-   [AxisFlow 0.3.0 release](https://github.com/LeonidWiebe/AxisFlow/releases/tag/v0.3.0).
+1. Download `AxisFlow-0.3.1-win64-FC26.3-setup.exe` or
+   `AxisFlow-0.3.1-win64-FC26.3.zip` and the SHA-256 file from the
+   [AxisFlow releases](https://github.com/LeonidWiebe/AxisFlow/releases).
    Use `Get-FileHash -Algorithm SHA256` with the downloaded file's path in
    PowerShell and compare the result with its entry in the SHA-256 file.
 2. The installer defaults to `%APPDATA%\FreeCAD\v26-3\Mod\AxisFlow`. For
@@ -461,6 +461,14 @@ AF.getPoint(callback=None, movecallback=None, last=None,
 * `finishcallback()` — the user pressed FinishLine (Escape): finish the current line and keep drawing; the session stays up.
 * `last` — an optional base point (relative-input anchor).
 * `continuous` — `False` fires `callback` once, then finishes; `True` fires per point until cancel.
+
+Consumers can call `endSession()` from a point or move callback. AxisFlow
+retires the current receiver immediately and removes its scene nodes after
+the outer Coin callback returns. Camera changes can deliver a later move
+update even when the mouse is still. Update your preview in the callback
+and schedule removal of your own scene nodes or closure of the view after
+the callback returns. Keep that cleanup tied to its original session and
+return control to the event loop before modifying the scene.
 
 **Working plane.** AxisFlow constrains points to the plane through the anchor with the compass orientation. A consumer that wants to draw on FreeCAD's active working plane should sync it once at command start:
 

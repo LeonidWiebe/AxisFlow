@@ -202,7 +202,7 @@ Test.runTestsFromModule(TestAxisFlow)
 If the visibility tests skip, open a session with `AxisFlow.beginSession()`
 and run those cases individually. Close the session after the checks.
 
-### AxisFlow 0.3.0 release checks
+### AxisFlow 0.3 release checks
 
 On official FreeCAD 26.3 Windows x64, 190 C++ tests and four offline Python
 harnesses passed. All 45 Python API tests passed across the GUI run and the
@@ -212,6 +212,14 @@ Extrude and Draft scenarios were also exercised. The ZIP and NSIS installer
 passed fresh-profile loading and payload verification. The NSIS checks also
 covered update, uninstall, coexistence with a FreeCAD 1.1 profile and custom
 profile installation.
+
+For session-lifetime changes, exercise a move callback that calls
+`endSession()` during a camera update and during Coin input. Verify that
+the next session receives one move, the previous receiver gets no further
+calls, and the previous event node is removed after the outer dispatch.
+Repeat with nested Qt event processing and with the original document
+closing while cleanup is pending. Run destructive callback probes in a
+fresh FreeCAD process with an isolated profile.
 
 ### Optional: GitHub Actions
 
