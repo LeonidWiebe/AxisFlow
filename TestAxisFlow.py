@@ -568,6 +568,39 @@ class TestAxisFlowApi(unittest.TestCase):
 class TestAxisFlowSessionGui(unittest.TestCase):
     """Session lifecycle smoke test. Needs a GUI and a 3-D view; skips otherwise."""
 
+    def start_point_input(self, move):
+        try:
+            AF.getPoint(movecallback=move)
+        except RuntimeError as exc:
+            if str(exc) != "AxisFlow.getPoint: no active 3D view":
+                raise
+            self.skipTest("no active 3D view")
+        self.addCleanup(AF.endSession)
+
+    def test_replacing_get_point_retires_old_move_callback_before_reset(self):
+        calls = []
+        self.start_point_input(lambda _: calls.append("old"))
+        AF.setMode("rect")
+        AF.updateCursor(_v(50, 0, 0))
+        AF.lockAxis("x")
+        self.assertTrue(AF.getState()["locks"]["x"])
+        calls.clear()
+        AF.getPoint(movecallback=lambda _: calls.append("new"))
+        AF.updateCursor(_v(25, 10, 0))
+        self.assertEqual(calls, ["new"])
+
+    def test_move_callback_ignores_nested_cursor_update(self):
+        calls = []
+
+        def move(point):
+            calls.append(point)
+            if len(calls) == 1:
+                AF.updateCursor(_v(11, 0, 0))
+
+        self.start_point_input(move)
+        AF.updateCursor(_v(10, 0, 0))
+        self.assertEqual(len(calls), 1)
+
     def test_session_lifecycle(self):
         if not getattr(App, "GuiUp", False):
             self.skipTest("no GUI")

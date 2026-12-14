@@ -390,35 +390,35 @@ PyObject* axisflow_updateCursor(PyObject*, PyObject* args)
     }
 }
 
+static void retireSession()
+{
+    const QPointer<AxisFlowTool> old(g_session);
+    g_session = nullptr;
+    if (old)
+        old->deactivate();
+    if (old)
+        old->deleteLater();
+}
+
 PyObject* axisflow_beginSession(PyObject*, PyObject*)
 {
-    // Always activate the service so constraints apply even without a view.
-    AxisFlowService::instance().activate();
-
-    if (g_session) {
-        g_session->deactivate();
-        g_session->deleteLater();
-        g_session = nullptr;
-    }
-
+    GetPointBridge::discardActive();
+    retireSession();
     Gui::View3DInventor* v = activeView3D();
     if (v) {
         g_session = makeSession(v);
         g_session->activate(false);   // adapter mode: no Coin position source
-        return PyBool_FromLong(1);
+        return PyBool_FromLong(g_session && g_session->isActive());
     }
     // No 3-D view: service is active, but there's no compass/panel UI.
+    AxisFlowService::instance().activate();
     return PyBool_FromLong(0);
 }
 
 // Ensure g_session exists as AxisFlow's OWN tool (owns keyboard, caret, Coin
 // position source). getPoint always runs its own input, never the adapter.
-static bool ensureOwnSession()
+static bool ensureOwnSession(Gui::View3DInventor* v)
 {
-    Gui::View3DInventor* v = activeView3D();
-    if (!v)
-        return false;
-
     // Reuse only a session that is still bound to the view the user is looking
     // at. Opening or creating another document gives a NEW view; the old
     // session then belongs to a window that is no longer active (or has been
@@ -428,15 +428,13 @@ static bool ensureOwnSession()
         && g_session->view() == v)
         return true;
 
-    if (g_session) {
-        g_session->deactivate();
-        g_session->deleteLater();
-        g_session = nullptr;
-    }
-
-    g_session = makeSession(v);
+    const QPointer<Gui::View3DInventor> view(v);
+    retireSession();
+    if (!view)
+        return false;
+    g_session = makeSession(view.data());
     g_session->activate(true);   // own tool: Coin position source + keyboard
-    return true;
+    return g_session && g_session->isActive();
 }
 
 PyObject* axisflow_getCursorPixel(PyObject*, PyObject*)
@@ -511,9 +509,28 @@ PyObject* axisflow_getPoint(PyObject*, PyObject* args, PyObject* kwds)
     if (finishCb == Py_None) finishCb = nullptr;
     if (modeCb == Py_None)   modeCb = nullptr;
 
-    if (!ensureOwnSession()) {
+    Base::Vector3d last;
+    const bool hasLast = lastObj && lastObj != Py_None;
+    if (hasLast) {
+        try {
+            last = Py::Vector(Py::Object(lastObj)).toVector();
+        }
+        catch (const Py::Exception&) {
+            return nullptr;
+        }
+    }
+
+    Gui::View3DInventor* view = activeView3D();
+    if (!view) {
         PyErr_SetString(PyExc_RuntimeError,
                         "AxisFlow.getPoint: no active 3D view");
+        return nullptr;
+    }
+    // Resetting locks may emit cursorMoved before the new bridge is installed.
+    GetPointBridge::discardActive();
+    if (!ensureOwnSession(view)) {
+        PyErr_SetString(PyExc_RuntimeError,
+                        "AxisFlow.getPoint: could not activate the 3D view");
         return nullptr;
     }
 
@@ -522,15 +539,8 @@ PyObject* axisflow_getPoint(PyObject*, PyObject* args, PyObject* kwds)
 
     // Optional base point (relative-input anchor) -- after beginInput, which
     // resets the sequence.
-    if (lastObj && lastObj != Py_None) {
-        try {
-            Base::Vector3d last = Py::Vector(Py::Object(lastObj)).toVector();
-            g_session->setBasePoint(last);
-        }
-        catch (const Py::Exception&) {
-            return nullptr;   // Py error already set
-        }
-    }
+    if (hasLast)
+        g_session->setBasePoint(last);
 
     auto* bridge = new GetPointBridge(g_session, cb, moveCb, finishCb, modeCb,
                                       continuous != 0);
@@ -542,16 +552,9 @@ PyObject* axisflow_getPoint(PyObject*, PyObject* args, PyObject* kwds)
 PyObject* axisflow_endSession(PyObject*, PyObject*)
 {
     GetPointBridge::discardActive();
-    if (g_session) {
-        // endSession() is typically reached from within a getPoint callback,
-        // i.e. deep inside Qt event dispatch owned by g_session's own filter.
-        // deactivate() detaches everything from the world synchronously; the
-        // object itself is destroyed later, off the current call stack.
-        g_session->deactivate();
-        g_session->deleteLater();
-        g_session = nullptr;
-    }
-    AxisFlowService::instance().deactivate();
+    retireSession();
+    if (!g_session)
+        AxisFlowService::instance().deactivate();
     Py_RETURN_NONE;
 }
 

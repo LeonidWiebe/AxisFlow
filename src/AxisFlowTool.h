@@ -5,6 +5,7 @@
 #include <Inventor/SbVec2s.h>
 
 #include <QtCore/QPointer>
+#include <QtCore/QTimer>
 
 // Must be the complete type, not a forward declaration: QPointer<T>::data()
 // static_casts a QObject* to T*, which only compiles once the compiler can see
@@ -123,9 +124,6 @@ private Q_SLOTS:
 private:
     static void coinEventCB(void* userData, SoEventCallback* node);
     void        handleCoinEvent(SoEventCallback* node);
-    /** The actual work; handleCoinEvent only wraps it in the re-entrancy
-     *  guard. Kept apart so the guard cannot be escaped by an early return. */
-    void        handleCoinEventBody(SoEventCallback* node);
     /** Detach one of our nodes from the view's root separator, by node. Works
      *  with a null graph (the document closed and took it) and with a node that
      *  is no longer a child. */
@@ -199,31 +197,14 @@ private:
     AxisFlowCompass*     _compass { nullptr };
     AxisFlowEventFilter* _keyFilter { nullptr };   // adapter mode only
     SoNodeSensor*        _camSensor { nullptr };   // recompute size on zoom/orbit
+    QTimer               _cameraRefresh;
     /** The camera the sensor watches, ref'd for as long as we watch it, so it
      *  cannot be freed under the sensor when the view goes away. */
     SoCamera*            _camWatched { nullptr };
 
-    /**
-     * Re-entrancy guard for the Coin callback.
-     *
-     * Handling a mouse move calls into Python (object snapping, and
-     * cursorMoved -> the getPoint consumer), and the consumer is free to end
-     * the session from there -- the line demo does exactly that when it notices
-     * that the document changed under it. Removing the SoEventCallback that
-     * Coin is currently dispatching through, and its sibling compass node,
-     * would corrupt the traversal: Coin walks the child list by index, so a
-     * removal mid-walk shifts the rest down and skips a sibling, and the
-     * action's own path stack keeps pointing at the node that went away. While
-     * the guard is up, deactivate() does all of its work EXCEPT the two
-     * removeChild() calls, which the event loop performs instead; the tool is
-     * inert from that moment on (see the gate at the top of
-     * handleCoinEventBody).
-     *
-     * The keyboard path never hit this, which is why ending with the backtick
-     * always looked fine: keys arrive through the Qt filter, not through Coin.
-     */
     SbVec2s              _lastPixel { -1, -1 };
-    bool                 _inCoinCallback     { false };
+    unsigned long long   _activation { 0 };
+    unsigned long long   _inputRevision { 0 };
 
     Base::Vector3d       _lastPoint;
     InputState           _state { InputState::Idle };

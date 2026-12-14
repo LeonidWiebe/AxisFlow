@@ -9,6 +9,14 @@ minor releases.
 
 ## [Unreleased]
 
+### Fixed
+- Defer camera-driven updates until Coin returns from the camera sensor.
+- Retire the previous point-input callbacks before resetting the session.
+  Ignore nested move deliveries and report Python exit requests without
+  terminating FreeCAD.
+- Defer AxisFlow scene changes until the outer Coin callback has returned.
+  Late cleanup no longer removes the new session's nodes.
+
 ## [0.3.0] - 2026-12-10
 
 ### Added

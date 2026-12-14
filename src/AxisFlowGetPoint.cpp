@@ -45,12 +45,14 @@ GetPointBridge::~GetPointBridge()
 
 void GetPointBridge::discardActive()
 {
-    if (s_active) {
-        GetPointBridge* b = s_active;
-        s_active = nullptr;             // stop it firing anything further
-        b->disconnect();
-        b->deleteLater();
-    }
+    if (s_active)
+        s_active->retire();
+}
+
+void GetPointBridge::discardForTool(const AxisFlowTool* tool)
+{
+    if (s_active && s_active->_tool.data() == tool)
+        s_active->retire();
 }
 
 void GetPointBridge::start()
@@ -59,12 +61,7 @@ void GetPointBridge::start()
     s_active = this;
 
     AxisFlowService& svc = AxisFlowService::instance();
-    connect(_tool, &AxisFlowTool::pointConfirmed, this, &GetPointBridge::onPoint);
-    // The tool is deleteLater'd whenever the session is replaced (a new
-    // document brings a new view, so ensureOwnSession() builds a new tool).
-    // The bridge can outlive that by an event-loop turn, and finish() would
-    // then call stopCollecting() through a dangling pointer.
-    connect(_tool, &QObject::destroyed, this, [this] { _tool = nullptr; });
+    connect(_tool.data(), &AxisFlowTool::pointConfirmed, this, &GetPointBridge::onPoint);
     connect(&svc,  &AxisFlowService::cancelRequested, this, &GetPointBridge::onCancel);
     connect(&svc,  &AxisFlowService::finishRequested, this, &GetPointBridge::onFinish);
     connect(&svc,  &AxisFlowService::segmentModeRequested,
@@ -77,14 +74,17 @@ void GetPointBridge::start()
 
 void GetPointBridge::onPoint(Base::Vector3d p)
 {
+    if (s_active != this)
+        return;
     const bool cont = _continuous;
+    const QPointer<GetPointBridge> self(this);
     callPoint(&p, true);
 
     // The callback may have started a NEW getPoint (the classic "line" pattern:
     // request the second point from inside the first point's callback). If so we
     // were already disconnected and scheduled for deletion by discardActive();
     // touching the tool now would clobber the new session's state.
-    if (s_active != this)
+    if (!self || s_active != self.data())
         return;
 
     if (!cont)
@@ -93,8 +93,11 @@ void GetPointBridge::onPoint(Base::Vector3d p)
 
 void GetPointBridge::onCancel()
 {
-    callPoint(nullptr, false);
     if (s_active != this)
+        return;
+    const QPointer<GetPointBridge> self(this);
+    callPoint(nullptr, false);
+    if (!self || s_active != self.data())
         return;
     finish();
 }
@@ -103,30 +106,47 @@ void GetPointBridge::onFinish()
 {
     // Finish the current line but DO NOT finish the bridge: the session stays
     // active and keeps collecting points for the next line.
-    callFinish();
+    if (s_active == this)
+        callFinish();
 }
 
 void GetPointBridge::onMove(Base::Vector3d p)
 {
+    if (s_active != this || _moving)
+        return;
+    const QPointer<GetPointBridge> self(this);
+    _moving = true;
     callMove(p);
+    if (self)
+        self->_moving = false;
 }
 
 // ---------------------------------------------------------------------------
+
+static void reportCallbackError()
+{
+    // PyErr_Print treats SystemExit as a request to terminate FreeCAD.
+    if (PyErr_ExceptionMatches(PyExc_SystemExit))
+        PyErr_WriteUnraisable(Py_None);
+    else if (PyErr_Occurred())
+        PyErr_Print();
+}
 
 void GetPointBridge::callPoint(const Base::Vector3d* p, bool ok)
 {
     if (!_cb) return;
 
     Base::PyGILStateLocker lock;
+    const Py::Object callback(_cb);
     try {
         Py::Object pt = p ? Py::Object(Py::Vector(*p)) : Py::None();
         PyObject* res = PyObject_CallFunction(
-            _cb, "Oi", pt.ptr(), ok ? 1 : 0);
+            callback.ptr(), "Oi", pt.ptr(), ok ? 1 : 0);
         if (res) Py_DECREF(res);
-        else     PyErr_Print();   // never let a consumer error kill the tool
+        else     reportCallbackError();
     }
     catch (...) {
-        PyErr_Print();
+        reportCallbackError();
     }
 }
 
@@ -135,14 +155,15 @@ void GetPointBridge::callMove(const Base::Vector3d& p)
     if (!_moveCb) return;
 
     Base::PyGILStateLocker lock;
+    const Py::Object callback(_moveCb);
     try {
         Py::Object pt = Py::Object(Py::Vector(p));
-        PyObject* res = PyObject_CallFunction(_moveCb, "O", pt.ptr());
+        PyObject* res = PyObject_CallFunction(callback.ptr(), "O", pt.ptr());
         if (res) Py_DECREF(res);
-        else     PyErr_Print();
+        else     reportCallbackError();
     }
     catch (...) {
-        PyErr_Print();
+        reportCallbackError();
     }
 }
 
@@ -150,23 +171,25 @@ void GetPointBridge::onModeToggle()
 {
     // Pure relay: the mode belongs to the consumer, not to AxisFlow. The input
     // state machine is untouched, so a half-placed point survives the toggle.
-    callMode();
+    if (s_active == this)
+        callMode();
 }
 
 void GetPointBridge::callMode()
 {
     if (!_modeCb) return;
     Base::PyGILStateLocker lock;
+    const Py::Object callback(_modeCb);
     // Same wrapping as the neighbouring calls: a consumer exception is printed
     // and swallowed, never thrown back into Qt/Coin -- this runs straight from
     // the service's signal, i.e. inside the key/event dispatch.
     try {
-        PyObject* res = PyObject_CallFunction(_modeCb, nullptr);
+        PyObject* res = PyObject_CallFunction(callback.ptr(), nullptr);
         if (res) Py_DECREF(res);
-        else     PyErr_Print();
+        else     reportCallbackError();
     }
     catch (...) {
-        PyErr_Print();
+        reportCallbackError();
     }
 }
 
@@ -175,26 +198,31 @@ void GetPointBridge::callFinish()
     if (!_finishCb) return;
 
     Base::PyGILStateLocker lock;
+    const Py::Object callback(_finishCb);
     try {
-        PyObject* res = PyObject_CallFunction(_finishCb, nullptr);
+        PyObject* res = PyObject_CallFunction(callback.ptr(), nullptr);
         if (res) Py_DECREF(res);
-        else     PyErr_Print();
+        else     reportCallbackError();
     }
     catch (...) {
-        PyErr_Print();
+        reportCallbackError();
     }
 }
 
 void GetPointBridge::finish()
 {
-    if (s_active == this)
-        s_active = nullptr;
-
-    disconnect();                 // no more signals reach us
     if (_tool)
         _tool->stopCollecting();  // clicks stop placing points; UI stays up
+    retire();
+}
 
-    deleteLater();                // safe: plain QObject, not in the scene graph
+void GetPointBridge::retire()
+{
+    s_active = nullptr;
+    QObject::disconnect(&AxisFlowService::instance(), nullptr, this, nullptr);
+    if (_tool)
+        QObject::disconnect(_tool.data(), nullptr, this, nullptr);
+    deleteLater();
 }
 
 } // namespace AxisFlowGui

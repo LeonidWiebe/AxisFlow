@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QtCore/QObject>
+#include <QtCore/QPointer>
 
 #include <Base/Vector3D.h>
 
@@ -54,6 +55,7 @@ public:
     /** End any running getPoint WITHOUT invoking its callback (a new getPoint
      *  or endSession supersedes it). */
     static void discardActive();
+    static void discardForTool(const AxisFlowTool* tool);
 
 private Q_SLOTS:
     void onPoint(Base::Vector3d p);   // tool->pointConfirmed
@@ -68,13 +70,15 @@ private:
     void callFinish();
     void callMode();
     void finish();
+    void retire();
 
-    AxisFlowTool* _tool;
+    QPointer<AxisFlowTool> _tool;
     PyObject*     _cb;
     PyObject*     _moveCb;
     PyObject*     _finishCb;
     PyObject*     _modeCb;
     bool          _continuous;
+    bool          _moving { false };
 
     static GetPointBridge* s_active;
 };
